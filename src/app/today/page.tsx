@@ -1,5 +1,5 @@
-import { redirect } from 'next/navigation';
+import { TodayScreen } from '@/components/TodayScreen';
 
 export default function TodayRoute() {
-  redirect('/');
+  return <TodayScreen />;
 }
