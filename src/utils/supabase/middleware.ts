@@ -57,6 +57,8 @@ export const updateSession = async (request: NextRequest) => {
   const isProtectedPage =
     pathname === "/" ||
     pathname === "/today" ||
+    pathname === "/new" ||
+    pathname.startsWith("/new") ||
     pathname.startsWith("/squad") ||
     pathname.startsWith("/progress");
 
