@@ -1,9 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
+import { createClient } from '@/utils/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
 import { Logo } from '@/components/Logo';
 
@@ -22,79 +21,56 @@ export default function TodayPage() {
   }).format(new Date());
 
   useEffect(() => {
-    async function checkAuth() {
-      const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-      const isConfigured = url && !url.includes('placeholder') && !url.includes('your-project');
+    async function getUser() {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
 
-      if (isConfigured) {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
-
-        if (user) {
-          setUserEmail(user.email ?? null);
-        } else {
-          // If not authenticated, redirect to login
-          router.replace('/login');
-          return;
-        }
-      } else {
-        // Fallback demo user check
-        const demo = localStorage.getItem('arc_demo_user');
-        if (demo) {
-          try {
-            const parsed = JSON.parse(demo);
-            setUserEmail(parsed.email ?? 'you@example.com');
-          } catch {
-            setUserEmail('you@example.com');
-          }
-        } else {
-          // If neither is present, user can still view the empty screen or navigate to login
-          setUserEmail(null);
-        }
+      if (!user) {
+        router.replace('/login');
+        return;
       }
+
+      setUserEmail(user.email ?? 'Member');
       setLoading(false);
     }
 
-    checkAuth();
+    getUser();
   }, [router, supabase]);
 
   const handleSignOut = async () => {
-    const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-    const isConfigured = url && !url.includes('placeholder') && !url.includes('your-project');
-
-    if (isConfigured) {
-      await supabase.auth.signOut();
-    }
-    localStorage.removeItem('arc_demo_user');
+    await supabase.auth.signOut();
     router.push('/login');
+    router.refresh();
   };
+
+  if (loading) {
+    return (
+      <div className="flex-1 flex items-center justify-center min-h-screen bg-frost">
+        <div className="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin" />
+      </div>
+    );
+  }
 
   return (
     <div className="flex-1 flex flex-col justify-between min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
-      {/* Top Bar with Brand & Account status */}
+      {/* Top Header with Brand and Sign Out action */}
       <header className="px-5 pt-6 pb-2 flex items-center justify-between">
         <Logo size="sm" showText={true} />
-        {userEmail ? (
-          <div className="flex items-center gap-3">
-            <span className="text-xs text-ink-muted max-w-[120px] truncate" title={userEmail}>
-              {userEmail}
-            </span>
-            <button
-              onClick={handleSignOut}
-              className="text-xs font-medium text-ink-muted hover:text-ink px-2.5 py-1.5 rounded-lg border border-card-border bg-white hover:bg-slate-50 transition-colors min-h-touch flex items-center"
-            >
-              Sign out
-            </button>
-          </div>
-        ) : (
-          <Link
-            href="/login"
-            className="text-xs font-semibold text-accent hover:underline px-3 py-1.5 rounded-lg border border-accent/20 bg-accent-tint min-h-touch flex items-center"
+        <div className="flex items-center gap-3">
+          <span
+            className="text-xs text-ink-muted max-w-[140px] truncate"
+            title={userEmail || ''}
           >
-            Log in
-          </Link>
-        )}
+            {userEmail}
+          </span>
+          <button
+            onClick={handleSignOut}
+            className="text-xs font-semibold text-ink-muted hover:text-ink px-3 py-1.5 rounded-lg border border-card-border bg-white hover:bg-slate-50 transition-colors min-h-touch flex items-center shadow-xs"
+          >
+            Sign out
+          </button>
+        </div>
       </header>
 
       {/* Main Content Area */}
@@ -138,7 +114,7 @@ export default function TodayPage() {
           </p>
         </div>
 
-        {/* Info card regarding next step */}
+        {/* Info card regarding privacy */}
         <div className="mt-4 p-4 rounded-card bg-white/60 border border-card-border/80 text-xs text-ink-muted flex items-start gap-3">
           <div className="w-5 h-5 rounded-full bg-slate-100 flex items-center justify-center shrink-0 mt-0.5">
             <svg
