@@ -220,6 +220,46 @@ export const TodayScreen: React.FC = () => {
   const progressPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
   const isAllDone = totalCount > 0 && doneCount === totalCount;
 
+  // Compute Next Reminder time string matching screenshot 3 ("Next reminder 3:00 PM")
+  const nextReminderText = useMemo(() => {
+    if (tasks.length === 0) return null;
+
+    // Get current time in minutes
+    const now = new Date();
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: userTimezone,
+      hour: 'numeric',
+      minute: 'numeric',
+      hour12: false,
+    });
+    const parts = formatter.formatToParts(now);
+    const hour = parseInt(parts.find((p) => p.type === 'hour')?.value || '0', 10);
+    const minute = parseInt(parts.find((p) => p.type === 'minute')?.value || '0', 10);
+    const currentMins = hour * 60 + minute;
+
+    // Find upcoming reminders today
+    const upcomingTasks = tasks.filter((t) => {
+      if (t.remind_minutes === null || t.remind_minutes === undefined) return false;
+      // If task is already done and skip_if_done is true, skip it
+      const isDone = activeCheckedSet.has(t.id);
+      if (isDone) return false;
+      return t.remind_minutes >= currentMins;
+    });
+
+    if (upcomingTasks.length > 0) {
+      upcomingTasks.sort((a, b) => (a.remind_minutes ?? 0) - (b.remind_minutes ?? 0));
+      const nextMin = upcomingTasks[0].remind_minutes!;
+      const h24 = Math.floor(nextMin / 60);
+      const m = nextMin % 60;
+      const period = h24 >= 12 ? 'PM' : 'AM';
+      const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+      const mStr = m < 10 ? `0${m}` : m;
+      return `${h12}:${mStr} ${period}`;
+    }
+
+    return null;
+  }, [tasks, activeCheckedSet, userTimezone]);
+
   // Formatted date string for header (e.g. "Sunday, 29 Nov")
   const formattedHeaderDate = useMemo(() => {
     const [y, m, d] = activeDateStr.split('-').map(Number);
@@ -352,6 +392,7 @@ export const TodayScreen: React.FC = () => {
         <div className="mt-2.5 flex items-center justify-between text-sm text-ink-muted">
           <span>
             {doneCount} of {totalCount} done
+            {nextReminderText ? ` · Next reminder ${nextReminderText}` : ''}
           </span>
           {viewDateMode === 'yesterday' && (
             <span className="text-xs font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full">
@@ -478,6 +519,39 @@ export const TodayScreen: React.FC = () => {
                     {task.label}
                   </span>
                 </div>
+
+                {/* Right: Reminder Chip / Link matching screenshot 3 */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    router.push(`/reminder/${task.id}`);
+                  }}
+                  className="ml-2 text-xs text-ink-muted hover:text-accent hover:bg-slate-100 py-1.5 px-2.5 rounded-lg transition-colors flex items-center gap-1.5 select-none shrink-0"
+                  title="Configure task reminder"
+                >
+                  <svg
+                    className="w-3.5 h-3.5 stroke-current"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    strokeWidth="2"
+                  >
+                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                  </svg>
+                  <span>
+                    {task.remind_minutes !== null && task.remind_minutes !== undefined
+                      ? (() => {
+                          const h = Math.floor(task.remind_minutes / 60);
+                          const m = task.remind_minutes % 60;
+                          const p = h >= 12 ? 'PM' : 'AM';
+                          const h12 = h % 12 === 0 ? 12 : h % 12;
+                          const mStr = m < 10 ? `0${m}` : m;
+                          return `${h12}:${mStr} ${p}`;
+                        })()
+                      : 'Remind me'}
+                  </span>
+                </button>
               </div>
             );
           })}

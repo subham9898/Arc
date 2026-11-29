@@ -139,9 +139,36 @@ export default function NewChallengePage() {
     setErrorMessage(null);
   };
 
-  const handleOpenReminderModal = (index: number) => {
-    setEditingTaskIndex(index);
-    setTimePickerValue(minutesToTimeString(tasks[index].remindMinutes));
+  // Read draft reminders when returning from /reminder/draft
+  useEffect(() => {
+    const checkDrafts = () => {
+      setTasks((prevTasks) =>
+        prevTasks.map((t, idx) => {
+          const draftKey = `arc_draft_reminder_${idx}`;
+          const raw = localStorage.getItem(draftKey);
+          if (raw) {
+            try {
+              const parsed = JSON.parse(raw);
+              return { ...t, remindMinutes: parsed.remindMinutes };
+            } catch {
+              return t;
+            }
+          }
+          return t;
+        })
+      );
+    };
+
+    checkDrafts();
+    window.addEventListener('focus', checkDrafts);
+    return () => window.removeEventListener('focus', checkDrafts);
+  }, []);
+
+  const handleOpenReminder = (index: number) => {
+    const task = tasks[index];
+    router.push(
+      `/reminder/draft?index=${index}&label=${encodeURIComponent(task.label)}&minutes=${task.remindMinutes ?? ''}`
+    );
   };
 
   const handleSaveReminder = () => {
@@ -399,7 +426,7 @@ export default function NewChallengePage() {
                   {/* Reminder Chip */}
                   <button
                     type="button"
-                    onClick={() => handleOpenReminderModal(index)}
+                    onClick={() => handleOpenReminder(index)}
                     className="shrink-0 h-[32px] px-3 rounded-full bg-accent-tint hover:bg-blue-100 text-accent text-xs font-semibold flex items-center gap-1.5 transition-colors"
                   >
                     <svg

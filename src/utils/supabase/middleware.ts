@@ -59,6 +59,7 @@ export const updateSession = async (request: NextRequest) => {
     pathname === "/today" ||
     pathname === "/new" ||
     pathname.startsWith("/new") ||
+    pathname.startsWith("/reminder") ||
     pathname.startsWith("/squad") ||
     pathname.startsWith("/progress");
 
