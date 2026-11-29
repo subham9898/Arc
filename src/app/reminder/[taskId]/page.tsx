@@ -241,8 +241,9 @@ function ReminderEditor() {
             {/* -15 button */}
             <button
               type="button"
+              aria-label="Subtract 15 minutes"
               onClick={() => handleStepMinutes(-15)}
-              className="w-14 h-14 rounded-full bg-slate-100 hover:bg-slate-200 active:scale-95 text-ink font-semibold text-lg flex items-center justify-center transition-all select-none"
+              className="w-14 h-14 rounded-full bg-slate-100 hover:bg-slate-200 active:scale-95 text-ink font-semibold text-lg flex items-center justify-center transition-all select-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               &minus;15
             </button>
@@ -265,8 +266,9 @@ function ReminderEditor() {
             {/* +15 button */}
             <button
               type="button"
+              aria-label="Add 15 minutes"
               onClick={() => handleStepMinutes(15)}
-              className="w-14 h-14 rounded-full bg-slate-100 hover:bg-slate-200 active:scale-95 text-ink font-semibold text-lg flex items-center justify-center transition-all select-none"
+              className="w-14 h-14 rounded-full bg-slate-100 hover:bg-slate-200 active:scale-95 text-ink font-semibold text-lg flex items-center justify-center transition-all select-none focus-visible:ring-2 focus-visible:ring-accent"
             >
               +15
             </button>

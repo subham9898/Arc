@@ -20,10 +20,11 @@ export const BottomNav: React.FC = () => {
         {/* Today Tab */}
         <Link
           href="/"
-          className={`flex flex-col items-center justify-center min-h-touch min-w-[64px] transition-colors ${
+          className={`flex flex-col items-center justify-center min-h-touch min-w-[64px] transition-colors focus-visible:ring-2 focus-visible:ring-accent rounded-xl ${
             isToday ? 'text-accent' : 'text-ink-muted hover:text-ink'
           }`}
           aria-current={isToday ? 'page' : undefined}
+          aria-label="Today tab"
         >
           {/* Circular check icon matching design screenshot */}
           <div className="flex items-center justify-center w-6 h-6 mb-1">
@@ -48,10 +49,11 @@ export const BottomNav: React.FC = () => {
         {/* Squad Tab */}
         <Link
           href="/squad"
-          className={`flex flex-col items-center justify-center min-h-touch min-w-[64px] transition-colors ${
+          className={`flex flex-col items-center justify-center min-h-touch min-w-[64px] transition-colors focus-visible:ring-2 focus-visible:ring-accent rounded-xl ${
             isSquad ? 'text-accent' : 'text-ink-muted hover:text-ink'
           }`}
           aria-current={isSquad ? 'page' : undefined}
+          aria-label="Squad tab"
         >
           <div className="flex items-center justify-center w-6 h-6 mb-1">
             <svg
@@ -77,10 +79,11 @@ export const BottomNav: React.FC = () => {
         {/* Progress Tab */}
         <Link
           href="/progress"
-          className={`flex flex-col items-center justify-center min-h-touch min-w-[64px] transition-colors ${
+          className={`flex flex-col items-center justify-center min-h-touch min-w-[64px] transition-colors focus-visible:ring-2 focus-visible:ring-accent rounded-xl ${
             isProgress ? 'text-accent' : 'text-ink-muted hover:text-ink'
           }`}
           aria-current={isProgress ? 'page' : undefined}
+          aria-label="Progress tab"
         >
           <div className="flex items-center justify-center w-6 h-6 mb-1">
             <svg

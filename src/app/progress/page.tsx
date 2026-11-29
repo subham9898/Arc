@@ -1,10 +1,13 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
 import { Logo } from '@/components/Logo';
+import { ProgressSkeleton } from '@/components/Skeletons';
+import { ErrorMessage } from '@/components/ErrorMessage';
+import { EmptyState } from '@/components/EmptyState';
 import {
   getCurrentAppDate,
   calculateDayNumber,
@@ -32,95 +35,98 @@ export default function ProgressPage() {
   const supabase = createClient();
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [challenge, setChallenge] = useState<ChallengeData | null>(null);
   const [tasksCount, setTasksCount] = useState<number>(0);
   const [dailyChecks, setDailyChecks] = useState<Record<string, number>>({});
   const [rolloverHour, setRolloverHour] = useState<number>(4);
   const [timezone, setTimezone] = useState<string>('UTC');
 
-  useEffect(() => {
-    async function loadProgressData() {
-      try {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+  const loadProgressData = useCallback(async () => {
+    setLoadError(null);
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
 
-        if (!user) {
-          router.replace('/login');
-          return;
-        }
-
-        // 1. Fetch user profile for timezone and rollover
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('timezone, day_rollover_hour')
-          .eq('id', user.id)
-          .single();
-
-        const tz = profile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-        const rHour = profile?.day_rollover_hour ?? 4;
-        setTimezone(tz);
-        setRolloverHour(rHour);
-
-        // 2. Fetch active challenge
-        const { data: challenges, error: challengeError } = await supabase
-          .from('challenges')
-          .select('id, name, start_date, length_days, grace_days_total')
-          .eq('owner_id', user.id)
-          .order('created_at', { ascending: false })
-          .limit(1);
-
-        if (challengeError) {
-          console.error('Challenge fetch error:', challengeError.message);
-        }
-
-        if (!challenges || challenges.length === 0) {
-          router.replace('/new');
-          return;
-        }
-
-        const activeChallenge = challenges[0];
-        setChallenge(activeChallenge);
-
-        // 3. Fetch count of tasks for this challenge
-        const { count: tCount, error: taskError } = await supabase
-          .from('tasks')
-          .select('*', { count: 'exact', head: true })
-          .eq('challenge_id', activeChallenge.id);
-
-        if (taskError) {
-          console.error('Task count error:', taskError.message);
-        }
-        setTasksCount(tCount || 0);
-
-        // 4. Fetch all checks for this challenge
-        const { data: checks, error: checksError } = await supabase
-          .from('task_checks')
-          .select('id, date')
-          .eq('user_id', user.id)
-          .gte('date', activeChallenge.start_date);
-
-        if (checksError) {
-          console.error('Checks fetch error:', checksError.message);
-        }
-
-        const counts: Record<string, number> = {};
-        (checks || []).forEach((c) => {
-          counts[c.date] = (counts[c.date] || 0) + 1;
-        });
-
-        setDailyChecks(counts);
-      } catch (err: unknown) {
-        console.error('Failed to load progress data:', err);
-      } finally {
-        setLoading(false);
+      if (!user) {
+        router.replace('/login');
+        return;
       }
-    }
 
-    loadProgressData();
+      // 1. Fetch user profile
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('timezone, day_rollover_hour')
+        .eq('id', user.id)
+        .single();
+
+      const tz = profile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+      const rHour = profile?.day_rollover_hour ?? 4;
+      setTimezone(tz);
+      setRolloverHour(rHour);
+
+      // 2. Fetch active challenge
+      const { data: challenges, error: challengeError } = await supabase
+        .from('challenges')
+        .select('id, name, start_date, length_days, grace_days_total')
+        .eq('owner_id', user.id)
+        .order('created_at', { ascending: false })
+        .limit(1);
+
+      if (challengeError) {
+        console.error('Challenge fetch error:', challengeError.message);
+      }
+
+      if (!challenges || challenges.length === 0) {
+        router.replace('/new');
+        return;
+      }
+
+      const activeChallenge = challenges[0];
+      setChallenge(activeChallenge);
+
+      // 3. Fetch count of tasks
+      const { count: tCount, error: taskError } = await supabase
+        .from('tasks')
+        .select('*', { count: 'exact', head: true })
+        .eq('challenge_id', activeChallenge.id);
+
+      if (taskError) {
+        console.error('Task count error:', taskError.message);
+      }
+      setTasksCount(tCount || 0);
+
+      // 4. Fetch all checks
+      const { data: checks, error: checksError } = await supabase
+        .from('task_checks')
+        .select('id, date')
+        .eq('user_id', user.id)
+        .gte('date', activeChallenge.start_date);
+
+      if (checksError) {
+        console.error('Checks fetch error:', checksError.message);
+      }
+
+      const counts: Record<string, number> = {};
+      (checks || []).forEach((c) => {
+        counts[c.date] = (counts[c.date] || 0) + 1;
+      });
+
+      setDailyChecks(counts);
+    } catch (err: unknown) {
+      console.error('Failed to load progress data:', err);
+      setLoadError('Unable to load progress. Please check your internet connection.');
+    } finally {
+      setLoading(false);
+    }
   }, [router, supabase]);
 
-  // Compute current app date based on rollover
+  useEffect(() => {
+    loadProgressData();
+  }, [loadProgressData]);
+
+  // Current app date
   const currentAppDate = useMemo(() => {
     return getCurrentAppDate(new Date(), rolloverHour, timezone);
   }, [rolloverHour, timezone]);
@@ -145,7 +151,7 @@ export default function ProgressPage() {
     });
   }, [challenge, currentAppDate, tasksCount, dailyChecks]);
 
-  // Overall Tasks Done % (consistency metric)
+  // Tasks done %
   const tasksDonePercent = useMemo(() => {
     if (!challenge || tasksCount === 0 || dayNumber === 0) return 0;
     const totalDue = dayNumber * tasksCount;
@@ -160,7 +166,7 @@ export default function ProgressPage() {
     return Math.min(100, Math.round((totalChecks / totalDue) * 100));
   }, [challenge, tasksCount, dayNumber, dailyChecks, currentAppDate]);
 
-  // Heatmap Days (10 columns grid for all length_days)
+  // Heatmap Days
   const heatmapDays = useMemo<HeatmapDay[]>(() => {
     if (!challenge) return [];
 
@@ -222,7 +228,6 @@ export default function ProgressPage() {
   const weeklyRecap = useMemo(() => {
     if (!challenge) return null;
 
-    // Check if at least 1 week has elapsed
     if (dayNumber > 7) {
       const lastCompletedWeek = Math.floor((dayNumber - 1) / 7);
       const weekStartDay = (lastCompletedWeek - 1) * 7 + 1;
@@ -252,7 +257,6 @@ export default function ProgressPage() {
         boldText: `${fullyDoneCount} of 7 days fully done. ${detail}`,
       };
     } else {
-      // Week 1 in progress
       let fullyDone = 0;
       for (let i = 1; i <= Math.max(1, dayNumber - 1); i++) {
         const d = heatmapDays[i - 1];
@@ -269,9 +273,27 @@ export default function ProgressPage() {
   }, [challenge, dayNumber, heatmapDays, tasksCount]);
 
   if (loading) {
+    return <ProgressSkeleton />;
+  }
+
+  if (loadError) {
     return (
-      <div className="flex-1 flex items-center justify-center min-h-screen bg-frost">
-        <div className="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin" />
+      <div className="flex-1 flex flex-col justify-center px-4 sm:px-5 min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
+        <ErrorMessage message={loadError} onRetry={loadProgressData} />
+      </div>
+    );
+  }
+
+  if (!challenge) {
+    return (
+      <div className="flex-1 flex flex-col justify-center px-4 sm:px-5 min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
+        <EmptyState
+          title="No active challenge"
+          description="Start a challenge to begin tracking your transformation heatmap and consistency."
+          actionText="Start challenge"
+          actionHref="/new"
+        />
+        <BottomNav />
       </div>
     );
   }
@@ -279,48 +301,48 @@ export default function ProgressPage() {
   return (
     <div className="flex-1 flex flex-col justify-between min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
       {/* Top Header */}
-      <header className="px-5 pt-6 pb-2">
+      <header className="px-4 sm:px-5 pt-6 pb-2">
         <Logo size="sm" showText={true} />
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 px-5 pt-3">
+      <main className="flex-1 px-4 sm:px-5 pt-3">
         {/* Title */}
-        <h1 className="font-heading font-bold text-[34px] leading-tight text-ink">
+        <h1 className="font-heading font-bold text-[30px] sm:text-[34px] leading-tight text-ink">
           Progress
         </h1>
-        <p className="mt-0.5 text-base text-ink-muted">
-          Day {dayNumber} of {challenge?.length_days || 60}
+        <p className="mt-0.5 text-sm sm:text-base text-ink-muted">
+          Day {dayNumber} of {challenge.length_days}
         </p>
 
         {/* 3 Stat Cards Row */}
-        <div className="mt-5 grid grid-cols-3 gap-2.5">
+        <div className="mt-5 grid grid-cols-3 gap-2 sm:gap-2.5">
           {/* Stat 1: Current Streak */}
-          <div className="bg-white rounded-2xl border border-card-border p-3.5 shadow-2xs">
-            <p className="font-heading font-bold text-[22px] sm:text-2xl text-ink leading-tight">
+          <div className="bg-white rounded-2xl border border-card-border p-3 sm:p-3.5 shadow-2xs">
+            <p className="font-heading font-bold text-xl sm:text-2xl text-ink leading-tight">
               {streakInfo.currentStreak} days
             </p>
-            <p className="text-xs text-ink-muted mt-1 leading-tight">
+            <p className="text-[11px] sm:text-xs text-ink-muted mt-1 leading-tight">
               Current streak
             </p>
           </div>
 
           {/* Stat 2: Tasks Done % */}
-          <div className="bg-white rounded-2xl border border-card-border p-3.5 shadow-2xs">
-            <p className="font-heading font-bold text-[22px] sm:text-2xl text-ink leading-tight">
+          <div className="bg-white rounded-2xl border border-card-border p-3 sm:p-3.5 shadow-2xs">
+            <p className="font-heading font-bold text-xl sm:text-2xl text-ink leading-tight">
               {tasksDonePercent}%
             </p>
-            <p className="text-xs text-ink-muted mt-1 leading-tight">
+            <p className="text-[11px] sm:text-xs text-ink-muted mt-1 leading-tight">
               Tasks done
             </p>
           </div>
 
           {/* Stat 3: Grace Days Left */}
-          <div className="bg-white rounded-2xl border border-card-border p-3.5 shadow-2xs">
-            <p className="font-heading font-bold text-[22px] sm:text-2xl text-ink leading-tight">
+          <div className="bg-white rounded-2xl border border-card-border p-3 sm:p-3.5 shadow-2xs">
+            <p className="font-heading font-bold text-xl sm:text-2xl text-ink leading-tight">
               {streakInfo.graceDaysRemaining} left
             </p>
-            <p className="text-xs text-ink-muted mt-1 leading-tight">
+            <p className="text-[11px] sm:text-xs text-ink-muted mt-1 leading-tight">
               Grace days
             </p>
           </div>
@@ -331,26 +353,21 @@ export default function ProgressPage() {
           {/* Header */}
           <div className="flex items-center justify-between mb-4">
             <h3 className="font-heading font-bold text-base text-ink">
-              {challenge?.length_days || 60}-day map
+              {challenge.length_days}-day map
             </h3>
             <span className="text-xs text-ink-muted">
-              Day 1 to Day {challenge?.length_days || 60}
+              Day 1 to Day {challenge.length_days}
             </span>
           </div>
 
           {/* 10-column CSS Grid */}
-          <div className="grid grid-cols-10 gap-1.5 sm:gap-2">
+          <div className="grid grid-cols-10 gap-1 sm:gap-2">
             {heatmapDays.map((day) => {
-              // Lightness differentiation:
-              // - done: deep accent blue #2358D8 (lightness 49%)
-              // - partial: mid blue #9DB6F2 (lightness 78%)
-              // - today: crisp 2px accent outline border
-              // - ahead: high-lightness frost #EEF2F6 (lightness 95%)
               return (
                 <div
                   key={day.dayNumber}
                   title={`Day ${day.dayNumber}: ${day.status}`}
-                  className={`aspect-square rounded-[8px] transition-all flex items-center justify-center ${
+                  className={`aspect-square rounded-[6px] sm:rounded-[8px] transition-all flex items-center justify-center ${
                     day.status === 'done'
                       ? 'bg-accent'
                       : day.status === 'partial'
@@ -364,7 +381,7 @@ export default function ProgressPage() {
             })}
           </div>
 
-          {/* Legend below grid */}
+          {/* Legend */}
           <div className="mt-4 pt-3 border-t border-card-border/60 flex items-center justify-between text-xs text-ink-muted">
             <div className="flex items-center gap-1.5">
               <div className="w-3.5 h-3.5 rounded-[4px] bg-accent" />

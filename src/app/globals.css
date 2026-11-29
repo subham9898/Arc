@@ -7,6 +7,10 @@
   --foreground: #0F1B2D;
 }
 
+html {
+  overflow-x: hidden;
+}
+
 body {
   color: var(--foreground);
   background-color: var(--background);
@@ -16,6 +20,7 @@ body {
   min-height: 100vh;
   margin: 0;
   padding: 0;
+  overflow-x: hidden;
   touch-action: manipulation;
 }
 
@@ -37,8 +42,46 @@ body {
   font-family: var(--font-space-grotesk), sans-serif;
 }
 
-/* Custom interactive touch target helper */
+/* Accessible touch targets (minimum 44x44px per Apple & WCAG guidelines) */
 .touch-target {
   min-height: 44px;
   min-width: 44px;
+}
+
+/* Visible, accessible keyboard focus rings */
+:focus-visible {
+  outline: 2px solid #2358D8;
+  outline-offset: 2px;
+}
+
+/* Loading skeleton shimmer effect */
+@keyframes skeleton-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.skeleton {
+  animation: skeleton-pulse 1.8s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+  background-color: #E2E8F0;
+}
+
+/* Respect the system "reduce motion" setting */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .skeleton {
+    animation: none !important;
+    background-color: #E2E8F0 !important;
+  }
 }

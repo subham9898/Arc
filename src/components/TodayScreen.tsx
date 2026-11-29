@@ -1,11 +1,14 @@
 'use client';
 
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
 import { Logo } from '@/components/Logo';
 import { SquadStrip } from '@/components/SquadStrip';
+import { TodaySkeleton } from '@/components/Skeletons';
+import { ErrorMessage } from '@/components/ErrorMessage';
+import { EmptyState } from '@/components/EmptyState';
 import {
   getCurrentAppDate,
   getYesterdayDate,
@@ -13,6 +16,12 @@ import {
   calculateDayNumber,
   calculateStreakAndGraceDays,
 } from '@/lib/challengeLogic';
+import {
+  loadTodayFromCache,
+  saveTodayToCache,
+  queueOfflineAction,
+  syncOfflineQueue,
+} from '@/lib/offlineSync';
 
 interface TaskItem {
   id: string;
@@ -41,40 +50,76 @@ export const TodayScreen: React.FC = () => {
   const supabase = createClient();
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [squadId, setSquadId] = useState<string | null>(null);
   const [challenge, setChallenge] = useState<ChallengeData | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
-  
-  // Checks mapped by date string -> Set of checked task IDs
   const [checksByDate, setChecksByDate] = useState<Record<string, Set<string>>>({});
   
-  // User rollover settings
   const [rolloverHour, setRolloverHour] = useState<number>(4);
   const [userTimezone, setUserTimezone] = useState<string>('UTC');
-
-  // Active view date: today or yesterday (for backfill)
   const [viewDateMode, setViewDateMode] = useState<'today' | 'yesterday'>('today');
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [isOffline, setIsOffline] = useState<boolean>(false);
+  const [syncedNotice, setSyncedNotice] = useState<string | null>(null);
 
-  // Load user, challenge, tasks, and checks
+  // Monitor online / offline status
   useEffect(() => {
-    async function loadTodayData() {
-      try {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+    setIsOffline(!navigator.onLine);
 
-        if (!user) {
+    const handleOnline = async () => {
+      setIsOffline(false);
+      const synced = await syncOfflineQueue(supabase);
+      if (synced > 0) {
+        setSyncedNotice(`Synced ${synced} offline check${synced > 1 ? 's' : ''}!`);
+        setTimeout(() => setSyncedNotice(null), 3500);
+      }
+    };
+
+    const handleOffline = () => {
+      setIsOffline(true);
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [supabase]);
+
+  // Load today data with offline cache fallback
+  const loadTodayData = useCallback(async () => {
+    setLoadError(null);
+
+    // Try loading from offline cache first
+    const cached = loadTodayFromCache();
+    if (cached.challenge) {
+      setChallenge(cached.challenge);
+      setTasks(cached.tasks);
+      setChecksByDate(cached.checksByDate);
+      setLoading(false);
+    }
+
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
+      if (!user) {
+        if (!cached.challenge) {
           router.replace('/login');
           return;
         }
-
+      } else {
         setUserEmail(user.email ?? 'Member');
         setUserId(user.id);
 
-        // 1. Fetch user profile for rollover and timezone
+        // Fetch user profile
         const { data: profile } = await supabase
           .from('profiles')
           .select('timezone, day_rollover_hour')
@@ -86,7 +131,7 @@ export const TodayScreen: React.FC = () => {
         setUserTimezone(tz);
         setRolloverHour(rHour);
 
-        // Fetch user's squad
+        // Fetch user squad
         const { data: squadMembership } = await supabase
           .from('squad_members')
           .select('squad_id')
@@ -106,7 +151,7 @@ export const TodayScreen: React.FC = () => {
           }
         }
 
-        // 2. Fetch active challenge
+        // Fetch active challenge
         const { data: challenges, error: challengeError } = await supabase
           .from('challenges')
           .select('id, name, start_date, length_days, grace_days_total')
@@ -126,7 +171,7 @@ export const TodayScreen: React.FC = () => {
         const activeChallenge = challenges[0];
         setChallenge(activeChallenge);
 
-        // 3. Fetch tasks for this challenge
+        // Fetch tasks
         const { data: taskRows, error: taskError } = await supabase
           .from('tasks')
           .select('id, label, position, remind_minutes, remind_style')
@@ -137,9 +182,10 @@ export const TodayScreen: React.FC = () => {
           console.error('Tasks fetch error:', taskError.message);
         }
 
-        setTasks(taskRows || []);
+        const currentTasks = taskRows || [];
+        setTasks(currentTasks);
 
-        // 4. Fetch all checks since challenge start date
+        // Fetch checks
         const { data: checkRows, error: checkError } = await supabase
           .from('task_checks')
           .select('id, task_id, date')
@@ -151,25 +197,41 @@ export const TodayScreen: React.FC = () => {
         }
 
         const dateMap: Record<string, Set<string>> = {};
+        const serializableDateMap: Record<string, string[]> = {};
+
         (checkRows || []).forEach((c: TaskCheckItem) => {
           if (!dateMap[c.date]) {
             dateMap[c.date] = new Set<string>();
+            serializableDateMap[c.date] = [];
           }
           dateMap[c.date].add(c.task_id);
+          serializableDateMap[c.date].push(c.task_id);
         });
 
         setChecksByDate(dateMap);
-      } catch (err: unknown) {
-        console.error('Failed to load Today data:', err);
-      } finally {
-        setLoading(false);
-      }
-    }
 
-    loadTodayData();
+        // Save fresh data to local cache
+        saveTodayToCache({
+          challenge: activeChallenge,
+          tasks: currentTasks,
+          checksByDate: serializableDateMap,
+        });
+      }
+    } catch (err: unknown) {
+      console.error('Failed to load Today data from network:', err);
+      if (!cached.challenge) {
+        setLoadError('Unable to connect. Please check your internet connection and try again.');
+      }
+    } finally {
+      setLoading(false);
+    }
   }, [router, supabase]);
 
-  // Compute application dates based on rollover
+  useEffect(() => {
+    loadTodayData();
+  }, [loadTodayData]);
+
+  // Compute application dates
   const todayAppDate = useMemo(() => {
     return getCurrentAppDate(new Date(), rolloverHour, userTimezone);
   }, [rolloverHour, userTimezone]);
@@ -184,7 +246,7 @@ export const TodayScreen: React.FC = () => {
 
   const activeDateStr = viewDateMode === 'today' ? todayAppDate : yesterdayAppDate;
 
-  // Day number ("Day X of N")
+  // Day number
   const dayNumber = useMemo(() => {
     if (!challenge) return 1;
     return calculateDayNumber(challenge.start_date, todayAppDate, challenge.length_days);
@@ -210,7 +272,6 @@ export const TodayScreen: React.FC = () => {
     });
   }, [challenge, tasks.length, checksByDate, todayAppDate]);
 
-  // Active checks for currently viewed date
   const activeCheckedSet = useMemo(() => {
     return checksByDate[activeDateStr] || new Set<string>();
   }, [checksByDate, activeDateStr]);
@@ -220,11 +281,10 @@ export const TodayScreen: React.FC = () => {
   const progressPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
   const isAllDone = totalCount > 0 && doneCount === totalCount;
 
-  // Compute Next Reminder time string matching screenshot 3 ("Next reminder 3:00 PM")
+  // Next reminder text
   const nextReminderText = useMemo(() => {
     if (tasks.length === 0) return null;
 
-    // Get current time in minutes
     const now = new Date();
     const formatter = new Intl.DateTimeFormat('en-US', {
       timeZone: userTimezone,
@@ -237,10 +297,8 @@ export const TodayScreen: React.FC = () => {
     const minute = parseInt(parts.find((p) => p.type === 'minute')?.value || '0', 10);
     const currentMins = hour * 60 + minute;
 
-    // Find upcoming reminders today
     const upcomingTasks = tasks.filter((t) => {
       if (t.remind_minutes === null || t.remind_minutes === undefined) return false;
-      // If task is already done and skip_if_done is true, skip it
       const isDone = activeCheckedSet.has(t.id);
       if (isDone) return false;
       return t.remind_minutes >= currentMins;
@@ -260,7 +318,7 @@ export const TodayScreen: React.FC = () => {
     return null;
   }, [tasks, activeCheckedSet, userTimezone]);
 
-  // Formatted date string for header (e.g. "Sunday, 29 Nov")
+  // Formatted date string for header
   const formattedHeaderDate = useMemo(() => {
     const [y, m, d] = activeDateStr.split('-').map(Number);
     const dateObj = new Date(Date.UTC(y, m - 1, d, 12, 0, 0));
@@ -271,11 +329,9 @@ export const TodayScreen: React.FC = () => {
     }).format(dateObj);
   }, [activeDateStr]);
 
-  // Optimistic Toggle Handler
+  // Optimistic Toggle Handler with Offline Queue Sync
   const handleToggleTask = async (taskId: string) => {
-    if (!userId) return;
-
-    setErrorMessage(null);
+    setActionError(null);
     const isCurrentlyChecked = activeCheckedSet.has(taskId);
 
     // 1. Optimistic Update
@@ -288,38 +344,53 @@ export const TodayScreen: React.FC = () => {
       nextCheckedSet.add(taskId);
     }
 
-    setChecksByDate({
+    const nextDateMap = {
       ...checksByDate,
       [activeDateStr]: nextCheckedSet,
-    });
+    };
+    setChecksByDate(nextDateMap);
 
-    // 2. Persist to Supabase
-    try {
-      if (isCurrentlyChecked) {
-        // Delete checkmark
-        const { error } = await supabase
-          .from('task_checks')
-          .delete()
-          .eq('task_id', taskId)
-          .eq('user_id', userId)
-          .eq('date', activeDateStr);
-
-        if (error) throw error;
-      } else {
-        // Insert checkmark
-        const { error } = await supabase.from('task_checks').insert({
-          task_id: taskId,
-          user_id: userId,
+    // 2. Persist or queue offline
+    if (userId) {
+      if (!navigator.onLine) {
+        queueOfflineAction({
+          type: isCurrentlyChecked ? 'uncheck' : 'check',
+          taskId,
+          userId,
           date: activeDateStr,
         });
-
-        if (error) throw error;
+        return;
       }
-    } catch (err: unknown) {
-      console.error('Failed to update task check:', err);
-      // Rollback on failure
-      setChecksByDate(previousDateMap);
-      setErrorMessage('Could not save checkmark. Please check your connection.');
+
+      try {
+        if (isCurrentlyChecked) {
+          const { error } = await supabase
+            .from('task_checks')
+            .delete()
+            .eq('task_id', taskId)
+            .eq('user_id', userId)
+            .eq('date', activeDateStr);
+
+          if (error) throw error;
+        } else {
+          const { error } = await supabase.from('task_checks').insert({
+            task_id: taskId,
+            user_id: userId,
+            date: activeDateStr,
+          });
+
+          if (error) throw error;
+        }
+      } catch (err: unknown) {
+        console.error('Failed to update task check online, queuing offline:', err);
+        queueOfflineAction({
+          type: isCurrentlyChecked ? 'uncheck' : 'check',
+          taskId,
+          userId,
+          date: activeDateStr,
+        });
+        setActionError('Saved offline. Changes will sync when reconnected.');
+      }
     }
   };
 
@@ -330,17 +401,35 @@ export const TodayScreen: React.FC = () => {
   };
 
   if (loading) {
+    return <TodaySkeleton />;
+  }
+
+  if (loadError) {
     return (
-      <div className="flex-1 flex items-center justify-center min-h-screen bg-frost">
-        <div className="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin" />
+      <div className="flex-1 flex flex-col justify-center px-5 min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
+        <ErrorMessage message={loadError} onRetry={loadTodayData} />
+      </div>
+    );
+  }
+
+  if (!challenge) {
+    return (
+      <div className="flex-1 flex flex-col justify-center px-5 min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
+        <EmptyState
+          title="No active challenge"
+          description="You don't have an active challenge yet. Start your transformation challenge to show up every day."
+          actionText="Start challenge"
+          actionHref="/new"
+        />
+        <BottomNav />
       </div>
     );
   }
 
   return (
     <div className="flex-1 flex flex-col justify-between min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
-      {/* Top Header with Brand and Sign Out */}
-      <header className="px-5 pt-6 pb-2 flex items-center justify-between">
+      {/* Top Header */}
+      <header className="px-4 sm:px-5 pt-6 pb-2 flex items-center justify-between">
         <Logo size="sm" showText={true} />
         <div className="flex items-center gap-3">
           <span
@@ -350,8 +439,10 @@ export const TodayScreen: React.FC = () => {
             {userEmail}
           </span>
           <button
+            type="button"
             onClick={handleSignOut}
-            className="text-xs font-semibold text-ink-muted hover:text-ink px-2.5 py-1.5 rounded-lg border border-card-border bg-white hover:bg-slate-50 transition-colors min-h-touch flex items-center shadow-2xs"
+            aria-label="Sign out of Arc"
+            className="text-xs font-semibold text-ink-muted hover:text-ink px-3 py-2 rounded-lg border border-card-border bg-white hover:bg-slate-50 transition-colors min-h-touch flex items-center shadow-2xs focus-visible:ring-2 focus-visible:ring-accent"
           >
             Sign out
           </button>
@@ -359,7 +450,28 @@ export const TodayScreen: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 px-5 pt-3">
+      <main className="flex-1 px-4 sm:px-5 pt-3">
+        {/* Offline / Synced Notice Banners */}
+        {isOffline && (
+          <div
+            role="status"
+            className="mb-3 p-2.5 rounded-xl bg-amber-50 border border-amber-200/80 text-xs text-amber-800 flex items-center gap-2"
+          >
+            <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0" />
+            <span>Offline mode. Tasks will sync automatically when back online.</span>
+          </div>
+        )}
+
+        {syncedNotice && (
+          <div
+            role="status"
+            className="mb-3 p-2.5 rounded-xl bg-green-50 border border-green-200 text-xs text-green-800 flex items-center gap-2"
+          >
+            <span className="w-2 h-2 rounded-full bg-green-500 shrink-0" />
+            <span>{syncedNotice}</span>
+          </div>
+        )}
+
         {/* Date Display */}
         <p className="text-[15px] font-normal text-ink-muted tracking-tight">
           {formattedHeaderDate}
@@ -367,14 +479,13 @@ export const TodayScreen: React.FC = () => {
 
         {/* Day X of N & Streak Pill */}
         <div className="mt-1 flex items-baseline justify-between">
-          <h1 className="font-heading font-bold text-[34px] leading-tight text-ink">
+          <h1 className="font-heading font-bold text-[30px] sm:text-[34px] leading-tight text-ink">
             Day {dayNumber}{' '}
-            <span className="text-[22px] font-normal text-ink-muted">
-              of {challenge?.length_days || 60}
+            <span className="text-[20px] sm:text-[22px] font-normal text-ink-muted">
+              of {challenge.length_days}
             </span>
           </h1>
 
-          {/* Streak Pill */}
           <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold bg-accent-tint text-accent">
             {streakInfo.currentStreak}-day streak
           </span>
@@ -389,7 +500,7 @@ export const TodayScreen: React.FC = () => {
         </div>
 
         {/* Status Line */}
-        <div className="mt-2.5 flex items-center justify-between text-sm text-ink-muted">
+        <div className="mt-2.5 flex items-center justify-between text-xs sm:text-sm text-ink-muted">
           <span>
             {doneCount} of {totalCount} done
             {nextReminderText ? ` · Next reminder ${nextReminderText}` : ''}
@@ -401,13 +512,13 @@ export const TodayScreen: React.FC = () => {
           )}
         </div>
 
-        {/* Backfill Selector (if allowed) */}
+        {/* Backfill Selector */}
         {backfillAllowed && (
           <div className="mt-3 flex items-center gap-2">
             <button
               type="button"
               onClick={() => setViewDateMode('today')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors min-h-touch flex items-center ${
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors min-h-touch flex items-center ${
                 viewDateMode === 'today'
                   ? 'bg-ink text-white'
                   : 'bg-white text-ink-muted border border-card-border hover:bg-slate-50'
@@ -418,7 +529,7 @@ export const TodayScreen: React.FC = () => {
             <button
               type="button"
               onClick={() => setViewDateMode('yesterday')}
-              className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors min-h-touch flex items-center ${
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors min-h-touch flex items-center ${
                 viewDateMode === 'yesterday'
                   ? 'bg-ink text-white'
                   : 'bg-white text-ink-muted border border-card-border hover:bg-slate-50'
@@ -429,28 +540,24 @@ export const TodayScreen: React.FC = () => {
           </div>
         )}
 
-        {/* Error Notification */}
-        {errorMessage && (
+        {/* Action Error / Offline Queue Notice */}
+        {actionError && (
           <div
             role="alert"
-            className="mt-4 p-3 rounded-[12px] bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2"
+            className="mt-4 p-3 rounded-[12px] bg-amber-50 border border-amber-200 text-xs text-amber-800 flex items-center justify-between gap-2"
           >
-            <svg
-              className="w-4 h-4 text-red-500 shrink-0"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-xs font-semibold hover:underline"
             >
-              <circle cx="12" cy="12" r="10" />
-              <line x1="12" y1="8" x2="12" y2="12" />
-              <line x1="12" y1="16" x2="12.01" y2="16" />
-            </svg>
-            <span>{errorMessage}</span>
+              Dismiss
+            </button>
           </div>
         )}
 
-        {/* Squad Strip with Live Realtime Updates */}
+        {/* Squad Strip */}
         <SquadStrip squadId={squadId} />
 
         {/* Completion Moment Banner */}
@@ -480,11 +587,11 @@ export const TodayScreen: React.FC = () => {
                     handleToggleTask(task.id);
                   }
                 }}
-                className={`bg-white rounded-2xl border border-card-border p-4 flex items-center justify-between min-h-[58px] transition-all shadow-2xs cursor-pointer select-none active:scale-[0.99] hover:border-slate-300 ${
+                className={`bg-white rounded-2xl border border-card-border p-4 flex items-center justify-between min-h-[58px] transition-all shadow-2xs cursor-pointer select-none active:scale-[0.99] hover:border-slate-300 focus-visible:ring-2 focus-visible:ring-accent ${
                   isChecked ? 'bg-slate-50/70' : ''
                 }`}
               >
-                {/* Left: Circle Checkbox */}
+                {/* Circle Checkbox */}
                 <div className="flex items-center flex-1 min-w-0">
                   <div
                     className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors ${
@@ -520,15 +627,15 @@ export const TodayScreen: React.FC = () => {
                   </span>
                 </div>
 
-                {/* Right: Reminder Chip / Link matching screenshot 3 */}
+                {/* Right: Reminder Chip / Link */}
                 <button
                   type="button"
+                  aria-label={`Configure reminder for ${task.label}`}
                   onClick={(e) => {
                     e.stopPropagation();
                     router.push(`/reminder/${task.id}`);
                   }}
-                  className="ml-2 text-xs text-ink-muted hover:text-accent hover:bg-slate-100 py-1.5 px-2.5 rounded-lg transition-colors flex items-center gap-1.5 select-none shrink-0"
-                  title="Configure task reminder"
+                  className="ml-2 text-xs text-ink-muted hover:text-accent hover:bg-slate-100 py-2 px-2.5 rounded-lg transition-colors flex items-center gap-1.5 select-none shrink-0 min-h-touch focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <svg
                     className="w-3.5 h-3.5 stroke-current"

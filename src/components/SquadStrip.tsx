@@ -87,8 +87,10 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
         <h3 className="font-heading font-semibold text-base text-ink">
           Squad today
         </h3>
-        <span className="text-sm text-ink-muted font-normal">
-          {completedTodayCount} of {totalSquadCount} done
+        <span className="text-xs sm:text-sm text-ink-muted font-normal">
+          {completedTodayCount === 0
+            ? `0 of ${totalSquadCount} done · First to finish?`
+            : `${completedTodayCount} of ${totalSquadCount} done`}
         </span>
       </div>
 
