@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
 import { Logo } from '@/components/Logo';
+import { SquadStrip } from '@/components/SquadStrip';
 import {
   getCurrentAppDate,
   getYesterdayDate,
@@ -42,6 +43,7 @@ export const TodayScreen: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
+  const [squadId, setSquadId] = useState<string | null>(null);
   const [challenge, setChallenge] = useState<ChallengeData | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   
@@ -83,6 +85,26 @@ export const TodayScreen: React.FC = () => {
         const rHour = profile?.day_rollover_hour ?? 4;
         setUserTimezone(tz);
         setRolloverHour(rHour);
+
+        // Fetch user's squad
+        const { data: squadMembership } = await supabase
+          .from('squad_members')
+          .select('squad_id')
+          .eq('user_id', user.id)
+          .limit(1);
+
+        if (squadMembership && squadMembership.length > 0) {
+          setSquadId(squadMembership[0].squad_id);
+        } else {
+          const { data: ownedSquad } = await supabase
+            .from('squads')
+            .select('id')
+            .eq('owner_id', user.id)
+            .limit(1);
+          if (ownedSquad && ownedSquad.length > 0) {
+            setSquadId(ownedSquad[0].id);
+          }
+        }
 
         // 2. Fetch active challenge
         const { data: challenges, error: challengeError } = await supabase
@@ -386,6 +408,9 @@ export const TodayScreen: React.FC = () => {
             <span>{errorMessage}</span>
           </div>
         )}
+
+        {/* Squad Strip with Live Realtime Updates */}
+        <SquadStrip squadId={squadId} />
 
         {/* Completion Moment Banner */}
         {isAllDone && (
