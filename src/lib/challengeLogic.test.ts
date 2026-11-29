@@ -6,6 +6,7 @@ import {
   isBackfillAllowed,
   calculateDayNumber,
   calculateStreakAndGraceDays,
+  getGraceShieldStatus,
 } from './challengeLogic.ts';
 
 test('Day rollover rule: before rollover hour belongs to previous day', () => {
@@ -110,4 +111,56 @@ test('Streak and grace days: exhausts grace days and resets streak', () => {
   assert.strictEqual(result.graceDaysRemaining, 0);
   assert.strictEqual(result.graceDaysUsed, 2);
   assert.strictEqual(result.isTodayComplete, true);
+});
+
+test('Grace shield status: warns during evening countdown when tasks are undone', () => {
+  // 9:30 PM (21:30) with 2 of 5 tasks undone
+  const eveningDate = new Date('2026-11-30T21:30:00Z');
+  const status = getGraceShieldStatus({
+    now: eveningDate,
+    rolloverHour: 4,
+    timeZone: 'UTC',
+    totalTasks: 5,
+    doneCount: 3,
+    graceDaysRemaining: 2,
+    dayNumber: 12,
+  });
+
+  assert.strictEqual(status.isEveningWindow, true);
+  assert.strictEqual(status.shouldShowWarning, true);
+  assert.strictEqual(status.undoneCount, 2);
+  assert.match(status.warningMessage || '', /2 tasks left today/);
+  assert.match(status.warningMessage || '', /2 grace days will be consumed/);
+});
+
+test('Grace shield status: does not warn during daytime', () => {
+  // 2:00 PM (14:00) with undone tasks
+  const afternoonDate = new Date('2026-11-30T14:00:00Z');
+  const status = getGraceShieldStatus({
+    now: afternoonDate,
+    rolloverHour: 4,
+    timeZone: 'UTC',
+    totalTasks: 5,
+    doneCount: 2,
+    graceDaysRemaining: 2,
+    dayNumber: 12,
+  });
+
+  assert.strictEqual(status.isEveningWindow, false);
+  assert.strictEqual(status.shouldShowWarning, false);
+});
+
+test('Grace shield status: confirms lock-in when all tasks are complete', () => {
+  const status = getGraceShieldStatus({
+    now: new Date('2026-11-30T21:30:00Z'),
+    rolloverHour: 4,
+    timeZone: 'UTC',
+    totalTasks: 5,
+    doneCount: 5,
+    graceDaysRemaining: 2,
+    dayNumber: 12,
+  });
+
+  assert.strictEqual(status.shouldShowWarning, false);
+  assert.match(status.lockInMessage || '', /Day 12 locked in/);
 });

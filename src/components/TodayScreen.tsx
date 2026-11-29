@@ -15,6 +15,7 @@ import {
   isBackfillAllowed,
   calculateDayNumber,
   calculateStreakAndGraceDays,
+  getGraceShieldStatus,
 } from '@/lib/challengeLogic';
 import {
   loadTodayFromCache,
@@ -22,7 +23,11 @@ import {
   queueOfflineAction,
   syncOfflineQueue,
 } from '@/lib/offlineSync';
-import { initializeNativeAlarms } from '@/lib/nativeAlarms';
+import {
+  initializeNativeAlarms,
+  scheduleGraceShieldAlert,
+  cancelGraceShieldAlert,
+} from '@/lib/nativeAlarms';
 
 interface TaskItem {
   id: string;
@@ -66,6 +71,7 @@ export const TodayScreen: React.FC = () => {
   const [actionError, setActionError] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState<boolean>(false);
   const [syncedNotice, setSyncedNotice] = useState<string | null>(null);
+  const [shareToast, setShareToast] = useState<boolean>(false);
 
   // Monitor online / offline status
   useEffect(() => {
@@ -284,6 +290,42 @@ export const TodayScreen: React.FC = () => {
   const totalCount = tasks.length;
   const progressPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
   const isAllDone = totalCount > 0 && doneCount === totalCount;
+
+  // Grace Shield status
+  const graceShield = useMemo(() => {
+    return getGraceShieldStatus({
+      now: new Date(),
+      rolloverHour,
+      timeZone: userTimezone,
+      totalTasks: totalCount,
+      doneCount,
+      graceDaysRemaining: streakInfo.graceDaysRemaining,
+      graceDaysTotal: challenge?.grace_days_total ?? 2,
+      dayNumber,
+    });
+  }, [rolloverHour, userTimezone, totalCount, doneCount, streakInfo.graceDaysRemaining, challenge, dayNumber]);
+
+  // Synchronize Grace Shield native alert
+  useEffect(() => {
+    if (isAllDone) {
+      cancelGraceShieldAlert();
+    } else if (graceShield.shouldShowWarning) {
+      scheduleGraceShieldAlert(graceShield.undoneCount);
+    }
+  }, [isAllDone, graceShield.shouldShowWarning, graceShield.undoneCount]);
+
+  // Share Day Lock-in to clipboard
+  const handleShareLockIn = async () => {
+    if (!challenge) return;
+    const text = `Day ${dayNumber} of ${challenge.length_days} locked in on Arc! 🔥 ${streakInfo.currentStreak}-day streak · ${streakInfo.graceDaysRemaining} grace days left. Show up every day.`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setShareToast(true);
+      setTimeout(() => setShareToast(false), 3000);
+    } catch {
+      // Fallback
+    }
+  };
 
   // Next reminder text
   const nextReminderText = useMemo(() => {
@@ -564,12 +606,72 @@ export const TodayScreen: React.FC = () => {
         {/* Squad Strip */}
         <SquadStrip squadId={squadId} />
 
-        {/* Completion Moment Banner */}
-        {isAllDone && (
-          <div className="mt-4 p-4 rounded-2xl bg-accent-tint border border-accent/20 text-center animate-in fade-in duration-300">
-            <p className="font-heading font-bold text-base text-accent">
-              Day {dayNumber} complete. See you tomorrow.
+        {/* Grace Shield Countdown Warning (Evening window with tasks remaining) */}
+        {graceShield.shouldShowWarning && viewDateMode === 'today' && (
+          <div
+            role="alert"
+            className="mt-4 p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-amber-50/60 to-orange-500/10 border border-amber-300/80 shadow-2xs animate-in fade-in"
+          >
+            <div className="flex items-center justify-between mb-1.5">
+              <div className="flex items-center gap-2">
+                <div className="w-6 h-6 rounded-lg bg-amber-500/20 text-amber-700 flex items-center justify-center font-bold text-xs">
+                  🛡️
+                </div>
+                <span className="font-heading font-bold text-sm text-amber-900">
+                  Grace Shield Alert
+                </span>
+              </div>
+              <span className="text-[11px] font-semibold text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-full">
+                {graceShield.hoursUntilRollover}h until cutoff
+              </span>
+            </div>
+
+            <p className="text-xs text-amber-800 leading-relaxed font-medium">
+              {graceShield.warningMessage}
             </p>
+          </div>
+        )}
+
+        {/* Day Lock-in Card (When all tasks for today are checked) */}
+        {isAllDone && (
+          <div className="mt-4 p-5 rounded-2xl bg-gradient-to-br from-accent/10 via-white to-accent/5 border-2 border-accent/30 shadow-xs animate-in fade-in duration-300">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-accent text-white flex items-center justify-center font-bold text-lg shrink-0 shadow-2xs">
+                  ✓
+                </div>
+                <div>
+                  <h3 className="font-heading font-bold text-lg text-ink leading-tight">
+                    Day {dayNumber} Locked In
+                  </h3>
+                  <p className="text-xs text-ink-muted mt-1 leading-snug">
+                    {streakInfo.graceDaysRemaining} of {challenge.grace_days_total} grace days intact · {streakInfo.currentStreak}-day streak
+                  </p>
+                </div>
+              </div>
+
+              {/* Share button */}
+              <button
+                type="button"
+                onClick={handleShareLockIn}
+                aria-label="Share Day progress"
+                className="shrink-0 px-3 py-1.5 rounded-lg border border-accent/20 bg-accent-tint text-accent font-semibold text-xs hover:bg-blue-100 transition-colors flex items-center gap-1.5 min-h-touch"
+              >
+                <svg
+                  className="w-3.5 h-3.5 stroke-current"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  strokeWidth="2.5"
+                >
+                  <circle cx="18" cy="5" r="3" />
+                  <circle cx="6" cy="12" r="3" />
+                  <circle cx="18" cy="19" r="3" />
+                  <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
+                  <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
+                </svg>
+                <span>{shareToast ? 'Copied!' : 'Share'}</span>
+              </button>
+            </div>
           </div>
         )}
 

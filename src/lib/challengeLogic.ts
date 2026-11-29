@@ -180,3 +180,83 @@ export function calculateStreakAndGraceDays(params: {
     isYesterdayComplete,
   };
 }
+
+export interface GraceShieldStatus {
+  isEveningWindow: boolean;
+  shouldShowWarning: boolean;
+  hoursUntilRollover: number;
+  undoneCount: number;
+  warningMessage: string | null;
+  lockInMessage: string | null;
+}
+
+/**
+ * Calculates the Grace Shield alert status before the daily rollover cutoff.
+ * Warns users from 9:00 PM until the rollover cutoff (default 4 AM) if tasks are undone,
+ * reminding them that an incomplete day burns 1 grace day.
+ */
+export function getGraceShieldStatus(params: {
+  now?: Date;
+  rolloverHour?: number;
+  timeZone?: string;
+  totalTasks: number;
+  doneCount: number;
+  graceDaysRemaining: number;
+  graceDaysTotal?: number;
+  dayNumber: number;
+}): GraceShieldStatus {
+  const {
+    now = new Date(),
+    rolloverHour = 4,
+    timeZone,
+    totalTasks,
+    doneCount,
+    graceDaysRemaining,
+    graceDaysTotal = 2,
+    dayNumber,
+  } = params;
+
+  const tz = timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const hourFormatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    hour: 'numeric',
+    hour12: false,
+  });
+  const currentHour = parseInt(hourFormatter.format(now), 10);
+
+  // Evening window: 9 PM (21:00) through rolloverHour (e.g. 04:00)
+  const isEveningWindow = currentHour >= 21 || currentHour < rolloverHour;
+
+  let hoursUntilRollover = 0;
+  if (currentHour >= 21) {
+    hoursUntilRollover = 24 - currentHour + rolloverHour;
+  } else if (currentHour < rolloverHour) {
+    hoursUntilRollover = rolloverHour - currentHour;
+  }
+
+  const undoneCount = Math.max(0, totalTasks - doneCount);
+  const isLockedIn = totalTasks > 0 && doneCount >= totalTasks;
+  const shouldShowWarning = isEveningWindow && undoneCount > 0;
+
+  let warningMessage: string | null = null;
+  if (shouldShowWarning) {
+    const s = undoneCount === 1 ? '' : 's';
+    const rolloverFormatted = `${rolloverHour % 12 === 0 ? 12 : rolloverHour % 12}:00 AM`;
+    const gracePlural = graceDaysRemaining === 1 ? 'grace day' : 'grace days';
+    warningMessage = `${undoneCount} task${s} left today. Finish before ${rolloverFormatted} or 1 of your ${graceDaysRemaining} ${gracePlural} will be consumed.`;
+  }
+
+  let lockInMessage: string | null = null;
+  if (isLockedIn) {
+    lockInMessage = `Day ${dayNumber} locked in! ${graceDaysRemaining} of ${graceDaysTotal} grace days intact.`;
+  }
+
+  return {
+    isEveningWindow,
+    shouldShowWarning,
+    hoursUntilRollover,
+    undoneCount,
+    warningMessage,
+    lockInMessage,
+  };
+}

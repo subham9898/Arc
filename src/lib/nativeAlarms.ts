@@ -169,6 +169,57 @@ export async function scheduleNativeTaskAlarm(task: {
 }
 
 /**
+ * Schedules the evening Grace Shield warning at 9:00 PM if tasks are incomplete.
+ */
+export async function scheduleGraceShieldAlert(undoneCount: number): Promise<void> {
+  if (!isNativeApp() || undoneCount <= 0) return;
+
+  const target = new Date();
+  target.setHours(21, 0, 0, 0); // 9:00 PM
+  if (target.getTime() <= Date.now()) {
+    return; // Already past 9 PM today
+  }
+
+  const notificationId = 999999;
+
+  try {
+    await LocalNotifications.cancel({
+      notifications: [{ id: notificationId }],
+    });
+
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: notificationId,
+          title: 'Grace Shield Warning',
+          body: `${undoneCount} task${undoneCount > 1 ? 's' : ''} left today. Finish before 4:00 AM to preserve your grace days.`,
+          schedule: { at: target },
+          channelId: 'arc_alarms_channel',
+          actionTypeId: 'ARC_TASK_ACTIONS',
+          sound: 'alarm.wav',
+        },
+      ],
+    });
+  } catch (err) {
+    console.warn('Failed to schedule Grace Shield native alert:', err);
+  }
+}
+
+/**
+ * Cancel Grace Shield alert once all tasks are completed.
+ */
+export async function cancelGraceShieldAlert(): Promise<void> {
+  if (!isNativeApp()) return;
+  try {
+    await LocalNotifications.cancel({
+      notifications: [{ id: 999999 }],
+    });
+  } catch (err) {
+    console.warn('Failed to cancel Grace Shield native alert:', err);
+  }
+}
+
+/**
  * Cancel a scheduled native alarm for a task.
  */
 export async function cancelNativeTaskAlarm(taskId: string): Promise<void> {
