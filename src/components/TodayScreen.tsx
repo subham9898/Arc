@@ -22,6 +22,7 @@ import {
   queueOfflineAction,
   syncOfflineQueue,
 } from '@/lib/offlineSync';
+import { initializeNativeAlarms } from '@/lib/nativeAlarms';
 
 interface TaskItem {
   id: string;
@@ -229,6 +230,9 @@ export const TodayScreen: React.FC = () => {
 
   useEffect(() => {
     loadTodayData();
+    initializeNativeAlarms((tId) => {
+      handleToggleTask(tId);
+    });
   }, [loadTodayData]);
 
   // Compute application dates

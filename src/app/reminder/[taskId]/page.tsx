@@ -3,6 +3,12 @@
 import React, { useEffect, useState, useMemo, Suspense } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
+import {
+  isNativeApp,
+  requestAlarmPermissions,
+  scheduleNativeTaskAlarm,
+  cancelNativeTaskAlarm,
+} from '@/lib/nativeAlarms';
 
 function ReminderEditor() {
   const params = useParams();
@@ -119,6 +125,20 @@ function ReminderEditor() {
     }
 
     try {
+      // 1. Request permissions if native or web
+      await requestAlarmPermissions();
+
+      // 2. Schedule native hardware alarm if running in Capacitor
+      if (isNativeApp()) {
+        await scheduleNativeTaskAlarm({
+          id: taskId,
+          label: taskLabel,
+          remindMinutes,
+          remindStyle,
+        });
+      }
+
+      // 3. Persist to database
       const { error } = await supabase
         .from('tasks')
         .update({
@@ -155,6 +175,10 @@ function ReminderEditor() {
     }
 
     try {
+      if (isNativeApp()) {
+        await cancelNativeTaskAlarm(taskId);
+      }
+
       const { error } = await supabase
         .from('tasks')
         .update({
