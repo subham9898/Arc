@@ -109,7 +109,8 @@ export const updateSession = async (request: NextRequest) => {
     pathname.startsWith("/new") ||
     pathname.startsWith("/reminder") ||
     pathname.startsWith("/squad") ||
-    pathname.startsWith("/progress");
+    pathname.startsWith("/progress") ||
+    pathname.startsWith("/settings");
 
   // Protect authenticated pages
   if (!hasValidUser && isProtectedPage) {

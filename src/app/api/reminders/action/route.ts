@@ -1,0 +1,62 @@
+import { NextResponse } from 'next/server';
+import { createClient } from '@/utils/supabase/server';
+import { getCurrentAppDate } from '@/lib/challengeLogic';
+
+export const dynamic = 'force-dynamic';
+
+export async function POST(request: Request) {
+  try {
+    const supabase = createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const body = (await request.json()) as {
+      action?: 'mark_done' | 'snooze';
+      taskId?: string;
+      date?: string;
+    };
+
+    if (!body.taskId || body.action !== 'mark_done') {
+      return NextResponse.json({ ok: true });
+    }
+
+    // Determine effective app date if client/SW didn't supply one
+    let effectiveDate = body.date;
+    if (!effectiveDate) {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('timezone, day_rollover_hour')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      effectiveDate = getCurrentAppDate(
+        new Date(),
+        profile?.day_rollover_hour ?? 4,
+        profile?.timezone || 'UTC'
+      );
+    }
+
+    const { error } = await supabase.from('task_checks').upsert(
+      {
+        task_id: body.taskId,
+        user_id: user.id,
+        date: effectiveDate,
+      },
+      { onConflict: 'task_id,date', ignoreDuplicates: true }
+    );
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+
+    return NextResponse.json({ ok: true, date: effectiveDate });
+  } catch (err: unknown) {
+    console.error('Reminder action API error:', err);
+    return NextResponse.json({ error: 'Failed to process reminder action' }, { status: 500 });
+  }
+}

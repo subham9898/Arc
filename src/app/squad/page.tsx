@@ -324,6 +324,13 @@ export default function SquadPage() {
           rolloverHour,
         });
       }
+
+      // Best-effort Web Push notification to the friend
+      fetch('/api/push/nudge', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toUserId: targetUserId, date: todayDate }),
+      }).catch(() => {});
     } catch (err: unknown) {
       console.error('Nudge error:', err);
       setActionError('Failed to send nudge. You can only nudge a friend once per day.');

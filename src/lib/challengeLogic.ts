@@ -85,6 +85,40 @@ export function calculateDayNumber(
   return Math.min(diffDays + 1, lengthDays);
 }
 
+export interface ChallengeLifecycleStatus {
+  isNotStartedYet: boolean;
+  isCompleted: boolean;
+  isLastDay: boolean;
+  daysUntilStart: number;
+  elapsedCalendarDays: number;
+}
+
+/**
+ * Determines whether a challenge has not started yet, is active, on its last day, or completed.
+ */
+export function getChallengeLifecycleStatus(
+  startDateStr: string,
+  currentAppDateStr: string,
+  lengthDays: number
+): ChallengeLifecycleStatus {
+  const [sYear, sMonth, sDay] = startDateStr.split('-').map(Number);
+  const [cYear, cMonth, cDay] = currentAppDateStr.split('-').map(Number);
+
+  const startUtc = Date.UTC(sYear, sMonth - 1, sDay);
+  const currentUtc = Date.UTC(cYear, cMonth - 1, cDay);
+
+  const diffDays = Math.floor((currentUtc - startUtc) / (1000 * 60 * 60 * 24));
+  const elapsedCalendarDays = diffDays + 1;
+
+  return {
+    isNotStartedYet: diffDays < 0,
+    isCompleted: elapsedCalendarDays > lengthDays,
+    isLastDay: elapsedCalendarDays === lengthDays,
+    daysUntilStart: diffDays < 0 ? Math.abs(diffDays) : 0,
+    elapsedCalendarDays,
+  };
+}
+
 /**
  * Calculates current streak and remaining grace days.
  * Rule:
@@ -185,9 +219,23 @@ export interface GraceShieldStatus {
   isEveningWindow: boolean;
   shouldShowWarning: boolean;
   hoursUntilRollover: number;
+  minutesUntilRollover: number;
+  countdownLabel: string;
   undoneCount: number;
   warningMessage: string | null;
   lockInMessage: string | null;
+}
+
+/**
+ * Formats minutes remaining into a crisp label (e.g. "4h 20m", "5h", "45m").
+ */
+export function formatCountdownMinutes(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.round(totalMinutes));
+  const hours = Math.floor(clamped / 60);
+  const mins = clamped % 60;
+  if (hours > 0 && mins > 0) return `${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${mins}m`;
 }
 
 /**
@@ -217,22 +265,32 @@ export function getGraceShieldStatus(params: {
   } = params;
 
   const tz = timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  const hourFormatter = new Intl.DateTimeFormat('en-US', {
+  const timeFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone: tz,
     hour: 'numeric',
+    minute: 'numeric',
     hour12: false,
   });
-  const currentHour = parseInt(hourFormatter.format(now), 10);
+  const parts = timeFormatter.formatToParts(now);
+  const rawHour = parseInt(parts.find((p) => p.type === 'hour')?.value || '0', 10);
+  const currentHour = rawHour % 24;
+  const currentMinute = parseInt(parts.find((p) => p.type === 'minute')?.value || '0', 10);
 
   // Evening window: 9 PM (21:00) through rolloverHour (e.g. 04:00)
   const isEveningWindow = currentHour >= 21 || currentHour < rolloverHour;
 
-  let hoursUntilRollover = 0;
+  const currentTotalMins = currentHour * 60 + currentMinute;
+  const rolloverTotalMins = rolloverHour * 60;
+  let minutesUntilRollover = 0;
+
   if (currentHour >= 21) {
-    hoursUntilRollover = 24 - currentHour + rolloverHour;
+    minutesUntilRollover = 24 * 60 - currentTotalMins + rolloverTotalMins;
   } else if (currentHour < rolloverHour) {
-    hoursUntilRollover = rolloverHour - currentHour;
+    minutesUntilRollover = Math.max(0, rolloverTotalMins - currentTotalMins);
   }
+
+  const hoursUntilRollover = Math.floor(minutesUntilRollover / 60);
+  const countdownLabel = formatCountdownMinutes(minutesUntilRollover);
 
   const undoneCount = Math.max(0, totalTasks - doneCount);
   const isLockedIn = totalTasks > 0 && doneCount >= totalTasks;
@@ -255,6 +313,8 @@ export function getGraceShieldStatus(params: {
     isEveningWindow,
     shouldShowWarning,
     hoursUntilRollover,
+    minutesUntilRollover,
+    countdownLabel,
     undoneCount,
     warningMessage,
     lockInMessage,

@@ -9,7 +9,8 @@ import {
   scheduleNativeTaskAlarm,
   cancelNativeTaskAlarm,
 } from '@/lib/nativeAlarms';
-import { updateTodayTaskReminderInCache } from '@/lib/appCache';
+import { getCachedAuthUser, updateTodayTaskReminderInCache } from '@/lib/appCache';
+import { subscribeUserToWebPush } from '@/lib/webPushClient';
 
 function ReminderEditor() {
   const params = useParams();
@@ -126,20 +127,7 @@ function ReminderEditor() {
     }
 
     try {
-      // 1. Request permissions if native or web
-      await requestAlarmPermissions();
-
-      // 2. Schedule native hardware alarm if running in Capacitor
-      if (isNativeApp()) {
-        await scheduleNativeTaskAlarm({
-          id: taskId,
-          label: taskLabel,
-          remindMinutes,
-          remindStyle,
-        });
-      }
-
-      // 3. Persist to database
+      // 1. Save reminder settings first
       const { error } = await supabase
         .from('tasks')
         .update({
@@ -151,6 +139,24 @@ function ReminderEditor() {
         .eq('id', taskId);
 
       if (error) throw error;
+
+      // 2. Schedule native alarm or register Web Push after saving reminder (calm moment)
+      if (isNativeApp()) {
+        await requestAlarmPermissions();
+        await scheduleNativeTaskAlarm({
+          id: taskId,
+          label: taskLabel,
+          remindMinutes,
+          remindStyle,
+        });
+      } else {
+        const user = await getCachedAuthUser(supabase);
+        if (user) {
+          await subscribeUserToWebPush(supabase, user.id);
+        } else {
+          await requestAlarmPermissions();
+        }
+      }
 
       updateTodayTaskReminderInCache(taskId, remindMinutes, remindStyle);
       router.push('/today');

@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
@@ -16,6 +17,7 @@ import {
   calculateDayNumber,
   calculateStreakAndGraceDays,
   getGraceShieldStatus,
+  getChallengeLifecycleStatus,
 } from '@/lib/challengeLogic';
 import {
   loadTodayFromCache,
@@ -81,6 +83,8 @@ export const TodayScreen: React.FC = () => {
   const [isOffline, setIsOffline] = useState<boolean>(false);
   const [syncedNotice, setSyncedNotice] = useState<string | null>(null);
   const [shareToast, setShareToast] = useState<boolean>(false);
+  const [receivedNudges, setReceivedNudges] = useState<Array<{ id: string; senderName: string }>>([]);
+  const [nudgesDismissed, setNudgesDismissed] = useState<boolean>(false);
 
   // Monitor online / offline status
   useEffect(() => {
@@ -160,17 +164,28 @@ export const TodayScreen: React.FC = () => {
           return;
         }
 
-        // Fetch profile, active squad, and latest challenge in parallel
-        const [profileRes, activeSquad, challengeRes] = await Promise.all([
+        // Start squad lookup in background so it never blocks rendering Today's tasks
+        let resolvedSquadId: string | null = userSwr?.squadId ?? null;
+        fetchActiveSquadForUser(supabase, user)
+          .then((activeSquad) => {
+            resolvedSquadId = activeSquad?.id ?? null;
+            setSquadId(resolvedSquadId);
+            const latestToday = getTodayCache(user.id);
+            if (latestToday && latestToday.squadId !== resolvedSquadId) {
+              setTodayCache({ ...latestToday, squadId: resolvedSquadId });
+            }
+          })
+          .catch((err) => {
+            console.warn('Squad lookup note:', err);
+          });
+
+        // Fetch profile and latest challenge in parallel
+        const [profileRes, challengeRes] = await Promise.all([
           supabase
             .from('profiles')
             .select('timezone, day_rollover_hour')
             .eq('id', user.id)
             .maybeSingle(),
-          fetchActiveSquadForUser(supabase, user).catch((err) => {
-            console.warn('Squad lookup note:', err);
-            return null;
-          }),
           supabase
             .from('challenges')
             .select('id, name, start_date, length_days, grace_days_total')
@@ -186,9 +201,6 @@ export const TodayScreen: React.FC = () => {
         const rHour = profileRes.data?.day_rollover_hour ?? 4;
         setUserTimezone(tz);
         setRolloverHour(rHour);
-
-        const resolvedSquadId = activeSquad?.id ?? null;
-        setSquadId(resolvedSquadId);
 
         if (challengeRes.error) {
           console.error('Challenge fetch error:', challengeRes.error.message);
@@ -279,6 +291,75 @@ export const TodayScreen: React.FC = () => {
     return getCurrentAppDate(new Date(), rolloverHour, userTimezone);
   }, [rolloverHour, userTimezone]);
 
+  // Fetch today's received Squad nudges and subscribe to real-time nudges
+  useEffect(() => {
+    if (!userId || !todayAppDate) return;
+    let active = true;
+
+    async function fetchReceivedNudges() {
+      try {
+        const { data: nudgeRows, error } = await supabase
+          .from('nudges')
+          .select('id, from_user')
+          .eq('to_user', userId)
+          .eq('date', todayAppDate);
+
+        if (error || !nudgeRows || nudgeRows.length === 0) {
+          if (active) setReceivedNudges([]);
+          return;
+        }
+
+        const senderIds = Array.from(new Set(nudgeRows.map((n) => n.from_user as string)));
+        const { data: senderProfiles } = await supabase
+          .from('profiles')
+          .select('id, display_name, username')
+          .in('id', senderIds);
+
+        const nameMap = new Map(
+          (senderProfiles || []).map((p) => [
+            p.id as string,
+            (p.display_name as string) || (p.username as string) || 'Squad mate',
+          ])
+        );
+
+        if (active) {
+          setReceivedNudges(
+            nudgeRows.map((n) => ({
+              id: n.id as string,
+              senderName: nameMap.get(n.from_user as string) || 'Squad mate',
+            }))
+          );
+        }
+      } catch {
+        // Non-fatal
+      }
+    }
+
+    fetchReceivedNudges();
+
+    const nudgeChannel = supabase
+      .channel(`nudges-${userId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'nudges',
+          filter: `to_user=eq.${userId}`,
+        },
+        () => {
+          setNudgesDismissed(false);
+          fetchReceivedNudges();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      supabase.removeChannel(nudgeChannel);
+    };
+  }, [userId, todayAppDate, supabase]);
+
   const yesterdayAppDate = useMemo(() => {
     return getYesterdayDate(todayAppDate);
   }, [todayAppDate]);
@@ -289,10 +370,15 @@ export const TodayScreen: React.FC = () => {
 
   const activeDateStr = viewDateMode === 'today' ? todayAppDate : yesterdayAppDate;
 
-  // Day number
+  // Day number & challenge lifecycle
   const dayNumber = useMemo(() => {
     if (!challenge) return 1;
     return calculateDayNumber(challenge.start_date, todayAppDate, challenge.length_days);
+  }, [challenge, todayAppDate]);
+
+  const lifecycle = useMemo(() => {
+    if (!challenge) return null;
+    return getChallengeLifecycleStatus(challenge.start_date, todayAppDate, challenge.length_days);
   }, [challenge, todayAppDate]);
 
   // Streak & Grace days
@@ -414,7 +500,6 @@ export const TodayScreen: React.FC = () => {
     const isCurrentlyChecked = activeCheckedSet.has(taskId);
 
     // 1. Optimistic Update
-    const previousDateMap = { ...checksByDate };
     const nextCheckedSet = new Set(activeCheckedSet);
 
     if (isCurrentlyChecked) {
@@ -477,6 +562,21 @@ export const TodayScreen: React.FC = () => {
     }
   };
 
+  // Handle ?markDone=<taskId> deep link from notification action fallback
+  useEffect(() => {
+    if (loading || typeof window === 'undefined' || tasks.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const markDoneId = params.get('markDone');
+    if (!markDoneId) return;
+
+    const cleanUrl = window.location.pathname;
+    window.history.replaceState({}, '', cleanUrl);
+
+    if (tasks.some((t) => t.id === markDoneId) && !activeCheckedSet.has(markDoneId)) {
+      handleToggleTask(markDoneId);
+    }
+  }, [loading, tasks, activeCheckedSet]);
+
   const handleSignOut = async () => {
     clearAllAppCaches();
     await supabase.auth.signOut();
@@ -513,20 +613,32 @@ export const TodayScreen: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col justify-between min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
       {/* Top Header */}
-      <header className="px-4 sm:px-5 pt-6 pb-2 flex items-center justify-between">
+      <header className="px-4 sm:px-5 pt-6 pb-2 flex items-center justify-between gap-2">
         <Logo size="sm" showText={true} />
-        <div className="flex items-center gap-3">
-          <span
-            className="text-xs text-ink-muted max-w-[130px] truncate"
-            title={userEmail || ''}
+        <div className="flex items-center gap-2">
+          <Link
+            href="/settings"
+            aria-label="Settings"
+            title={userEmail || 'Settings'}
+            className="w-11 h-11 rounded-xl border border-card-border bg-white hover:bg-slate-50 text-ink-muted hover:text-ink flex items-center justify-center transition-colors shadow-2xs focus-visible:ring-2 focus-visible:ring-accent"
           >
-            {userEmail}
-          </span>
+            <svg
+              className="w-5 h-5 stroke-current"
+              viewBox="0 0 24 24"
+              fill="none"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </Link>
           <button
             type="button"
             onClick={handleSignOut}
             aria-label="Sign out of Arc"
-            className="text-xs font-semibold text-ink-muted hover:text-ink px-3 py-2 rounded-lg border border-card-border bg-white hover:bg-slate-50 transition-colors min-h-touch flex items-center shadow-2xs focus-visible:ring-2 focus-visible:ring-accent"
+            className="text-xs font-semibold text-ink-muted hover:text-ink px-3 py-2 rounded-xl border border-card-border bg-white hover:bg-slate-50 transition-colors min-h-touch flex items-center shadow-2xs focus-visible:ring-2 focus-visible:ring-accent"
           >
             Sign out
           </button>
@@ -644,6 +756,87 @@ export const TodayScreen: React.FC = () => {
         {/* Squad Strip */}
         <SquadStrip squadId={squadId} />
 
+        {/* Arc Complete Finale Card */}
+        {lifecycle?.isCompleted && (
+          <div className="mt-4 p-5 rounded-2xl bg-white border-2 border-accent shadow-sm space-y-3">
+            <div>
+              <span className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-accent-tint text-accent">
+                Challenge finished
+              </span>
+              <h2 className="mt-2 font-heading font-bold text-xl text-ink">
+                {challenge.name} Complete!
+              </h2>
+              <p className="mt-1 text-xs text-ink-muted leading-relaxed">
+                You completed your {challenge.length_days}-day arc with a {streakInfo.currentStreak}-day streak and {streakInfo.graceDaysRemaining} grace days intact.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Link
+                href="/new"
+                className="flex-1 h-[46px] rounded-[12px] bg-accent hover:bg-accent-hover text-white font-semibold text-sm flex items-center justify-center min-h-touch"
+              >
+                Start next arc
+              </Link>
+              <button
+                type="button"
+                onClick={handleShareLockIn}
+                className="h-[46px] px-4 rounded-[12px] border border-card-border bg-frost text-ink font-semibold text-xs hover:bg-slate-100 min-h-touch"
+              >
+                {shareToast ? 'Copied!' : 'Share'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Future Challenge Start Notice */}
+        {lifecycle?.isNotStartedYet && (
+          <div
+            role="status"
+            className="mt-4 p-4 rounded-2xl bg-accent-tint/70 border border-accent/20 text-xs text-ink"
+          >
+            <span className="font-semibold text-accent">
+              Starts in {lifecycle.daysUntilStart} day{lifecycle.daysUntilStart === 1 ? '' : 's'}
+            </span>{' '}
+            ({challenge.start_date}). Task list locks once Day 1 begins.
+          </div>
+        )}
+
+        {/* Received Squad Nudges Alert */}
+        {!nudgesDismissed && !isAllDone && receivedNudges.length > 0 && (
+          <div
+            role="status"
+            className="mt-4 p-3.5 rounded-2xl bg-accent-tint border border-accent/25 flex items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-full bg-accent text-white flex items-center justify-center shrink-0">
+                <svg
+                  className="w-4 h-4 stroke-current"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  strokeWidth="2.2"
+                >
+                  <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                  <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                </svg>
+              </div>
+              <p className="text-xs font-medium text-ink leading-snug">
+                <span className="font-bold">
+                  {receivedNudges.map((n) => n.senderName).join(', ')}
+                </span>{' '}
+                nudged you today — finish your remaining tasks!
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNudgesDismissed(true)}
+              aria-label="Dismiss nudge alert"
+              className="text-xs font-semibold text-accent hover:underline shrink-0 min-h-touch px-1"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Grace Shield Countdown Warning (Evening window with tasks remaining) */}
         {graceShield.shouldShowWarning && viewDateMode === 'today' && (
           <div
@@ -660,7 +853,7 @@ export const TodayScreen: React.FC = () => {
                 </span>
               </div>
               <span className="text-[11px] font-semibold text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-full">
-                {graceShield.hoursUntilRollover}h until cutoff
+                {graceShield.countdownLabel} until cutoff
               </span>
             </div>
 

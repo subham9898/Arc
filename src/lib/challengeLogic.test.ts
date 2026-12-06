@@ -7,6 +7,7 @@ import {
   calculateDayNumber,
   calculateStreakAndGraceDays,
   getGraceShieldStatus,
+  getChallengeLifecycleStatus,
 } from './challengeLogic.ts';
 
 test('Day rollover rule: before rollover hour belongs to previous day', () => {
@@ -163,4 +164,36 @@ test('Grace shield status: confirms lock-in when all tasks are complete', () => 
 
   assert.strictEqual(status.shouldShowWarning, false);
   assert.match(status.lockInMessage || '', /Day 12 locked in/);
+});
+
+test('Grace shield status: shows exact hours and minutes until cutoff (11:40 PM -> 4h 20m)', () => {
+  const status = getGraceShieldStatus({
+    now: new Date('2026-11-30T23:40:00Z'),
+    rolloverHour: 4,
+    timeZone: 'UTC',
+    totalTasks: 5,
+    doneCount: 2,
+    graceDaysRemaining: 2,
+    dayNumber: 12,
+  });
+
+  assert.strictEqual(status.isEveningWindow, true);
+  assert.strictEqual(status.minutesUntilRollover, 260);
+  assert.strictEqual(status.hoursUntilRollover, 4);
+  assert.strictEqual(status.countdownLabel, '4h 20m');
+});
+
+test('Challenge lifecycle status: not started, active, last day, and completed', () => {
+  const beforeStart = getChallengeLifecycleStatus('2026-12-10', '2026-12-08', 30);
+  assert.strictEqual(beforeStart.isNotStartedYet, true);
+  assert.strictEqual(beforeStart.daysUntilStart, 2);
+  assert.strictEqual(beforeStart.isCompleted, false);
+
+  const lastDay = getChallengeLifecycleStatus('2026-11-01', '2026-11-30', 30);
+  assert.strictEqual(lastDay.isLastDay, true);
+  assert.strictEqual(lastDay.isCompleted, false);
+
+  const completed = getChallengeLifecycleStatus('2026-11-01', '2026-12-01', 30);
+  assert.strictEqual(completed.isCompleted, true);
+  assert.strictEqual(completed.elapsedCalendarDays, 31);
 });

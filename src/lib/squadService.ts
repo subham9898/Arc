@@ -73,8 +73,6 @@ export async function fetchActiveSquadForUser(
   supabase: SupabaseClient,
   user: User
 ): Promise<SquadInfoCache | null> {
-  await ensureUserProfile(supabase, user);
-
   // Order by most recently joined so joining a friend's squad switches into it immediately
   const { data: memberRows, error: memberError } = await supabase
     .from('squad_members')
