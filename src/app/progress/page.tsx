@@ -13,6 +13,12 @@ import {
   calculateDayNumber,
   calculateStreakAndGraceDays,
 } from '@/lib/challengeLogic';
+import {
+  getCachedAuthUser,
+  getProgressCache,
+  setProgressCache,
+  isCacheFresh,
+} from '@/lib/appCache';
 
 interface ChallengeData {
   id: string;
@@ -42,42 +48,67 @@ export default function ProgressPage() {
   const [rolloverHour, setRolloverHour] = useState<number>(4);
   const [timezone, setTimezone] = useState<string>('UTC');
 
-  const loadProgressData = useCallback(async () => {
+  const loadProgressData = useCallback(async (force = false) => {
     setLoadError(null);
+
+    const existingCache = getProgressCache();
+    if (existingCache) {
+      setChallenge(existingCache.challenge);
+      setTasksCount(existingCache.tasksCount);
+      setDailyChecks(existingCache.dailyChecks);
+      setTimezone(existingCache.timezone);
+      setRolloverHour(existingCache.rolloverHour);
+      setLoading(false);
+
+      if (!force && isCacheFresh(existingCache.fetchedAt)) {
+        return;
+      }
+    }
+
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await getCachedAuthUser(supabase);
 
       if (!user) {
-        router.replace('/login');
+        if (!existingCache) {
+          router.replace('/login');
+        }
         return;
       }
 
-      // 1. Fetch user profile
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('timezone, day_rollover_hour')
-        .eq('id', user.id)
-        .single();
+      const userCache = getProgressCache(user.id);
+      if (userCache && !force && isCacheFresh(userCache.fetchedAt)) {
+        setLoading(false);
+        return;
+      }
 
-      const tz = profile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-      const rHour = profile?.day_rollover_hour ?? 4;
+      // Fetch profile and active challenge in parallel
+      const [profileRes, challengeRes] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('timezone, day_rollover_hour')
+          .eq('id', user.id)
+          .maybeSingle(),
+        supabase
+          .from('challenges')
+          .select('id, name, start_date, length_days, grace_days_total')
+          .eq('owner_id', user.id)
+          .order('created_at', { ascending: false })
+          .limit(1),
+      ]);
+
+      const tz =
+        profileRes.data?.timezone ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        'UTC';
+      const rHour = profileRes.data?.day_rollover_hour ?? 4;
       setTimezone(tz);
       setRolloverHour(rHour);
 
-      // 2. Fetch active challenge
-      const { data: challenges, error: challengeError } = await supabase
-        .from('challenges')
-        .select('id, name, start_date, length_days, grace_days_total')
-        .eq('owner_id', user.id)
-        .order('created_at', { ascending: false })
-        .limit(1);
-
-      if (challengeError) {
-        console.error('Challenge fetch error:', challengeError.message);
+      if (challengeRes.error) {
+        console.error('Challenge fetch error:', challengeRes.error.message);
       }
 
+      const challenges = challengeRes.data;
       if (!challenges || challenges.length === 0) {
         router.replace('/new');
         return;
@@ -86,37 +117,48 @@ export default function ProgressPage() {
       const activeChallenge = challenges[0];
       setChallenge(activeChallenge);
 
-      // 3. Fetch count of tasks
-      const { count: tCount, error: taskError } = await supabase
-        .from('tasks')
-        .select('*', { count: 'exact', head: true })
-        .eq('challenge_id', activeChallenge.id);
+      // Fetch task count and checks in parallel
+      const [taskCountRes, checksRes] = await Promise.all([
+        supabase
+          .from('tasks')
+          .select('*', { count: 'exact', head: true })
+          .eq('challenge_id', activeChallenge.id),
+        supabase
+          .from('task_checks')
+          .select('id, date')
+          .eq('user_id', user.id)
+          .gte('date', activeChallenge.start_date),
+      ]);
 
-      if (taskError) {
-        console.error('Task count error:', taskError.message);
+      if (taskCountRes.error) {
+        console.error('Task count error:', taskCountRes.error.message);
       }
-      setTasksCount(tCount || 0);
-
-      // 4. Fetch all checks
-      const { data: checks, error: checksError } = await supabase
-        .from('task_checks')
-        .select('id, date')
-        .eq('user_id', user.id)
-        .gte('date', activeChallenge.start_date);
-
-      if (checksError) {
-        console.error('Checks fetch error:', checksError.message);
+      if (checksRes.error) {
+        console.error('Checks fetch error:', checksRes.error.message);
       }
+
+      const tCount = taskCountRes.count || 0;
+      setTasksCount(tCount);
 
       const counts: Record<string, number> = {};
-      (checks || []).forEach((c) => {
+      (checksRes.data || []).forEach((c) => {
         counts[c.date] = (counts[c.date] || 0) + 1;
       });
 
       setDailyChecks(counts);
+      setProgressCache({
+        userId: user.id,
+        challenge: activeChallenge,
+        tasksCount: tCount,
+        dailyChecks: counts,
+        timezone: tz,
+        rolloverHour: rHour,
+      });
     } catch (err: unknown) {
       console.error('Failed to load progress data:', err);
-      setLoadError('Unable to load progress. Please check your internet connection.');
+      if (!existingCache) {
+        setLoadError('Unable to load progress. Please check your internet connection.');
+      }
     } finally {
       setLoading(false);
     }
@@ -279,7 +321,7 @@ export default function ProgressPage() {
   if (loadError) {
     return (
       <div className="flex-1 flex flex-col justify-center px-4 sm:px-5 min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
-        <ErrorMessage message={loadError} onRetry={loadProgressData} />
+        <ErrorMessage message={loadError} onRetry={() => loadProgressData(true)} />
       </div>
     );
   }

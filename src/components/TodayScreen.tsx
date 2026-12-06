@@ -24,6 +24,15 @@ import {
   syncOfflineQueue,
 } from '@/lib/offlineSync';
 import {
+  getCachedAuthUser,
+  getTodayCache,
+  setTodayCache,
+  isCacheFresh,
+  updateTodayChecksInCache,
+  clearAllAppCaches,
+} from '@/lib/appCache';
+import { fetchActiveSquadForUser } from '@/lib/squadService';
+import {
   initializeNativeAlarms,
   scheduleGraceShieldAlert,
   cancelGraceShieldAlert,
@@ -99,77 +108,93 @@ export const TodayScreen: React.FC = () => {
     };
   }, [supabase]);
 
-  // Load today data with offline cache fallback
-  const loadTodayData = useCallback(async () => {
+  // Load today data with SWR memory + offline cache fallback
+  const loadTodayData = useCallback(async (force = false) => {
     setLoadError(null);
 
-    // Try loading from offline cache first
-    const cached = loadTodayFromCache();
-    if (cached.challenge) {
-      setChallenge(cached.challenge);
-      setTasks(cached.tasks);
-      setChecksByDate(cached.checksByDate);
+    // 1. Hydrate immediately from fast SWR cache or offline fallback
+    const swrCached = getTodayCache();
+    const offlineCached = loadTodayFromCache();
+
+    if (swrCached) {
+      const setsMap: Record<string, Set<string>> = {};
+      Object.keys(swrCached.checksByDate).forEach((d) => {
+        setsMap[d] = new Set(swrCached.checksByDate[d]);
+      });
+      setUserId(swrCached.userId);
+      setUserEmail(swrCached.userEmail);
+      setUserTimezone(swrCached.timezone);
+      setRolloverHour(swrCached.rolloverHour);
+      setSquadId(swrCached.squadId);
+      setChallenge(swrCached.challenge);
+      setTasks(swrCached.tasks);
+      setChecksByDate(setsMap);
+      setLoading(false);
+
+      if (!force && isCacheFresh(swrCached.fetchedAt)) {
+        return;
+      }
+    } else if (offlineCached.challenge) {
+      setChallenge(offlineCached.challenge);
+      setTasks(offlineCached.tasks);
+      setChecksByDate(offlineCached.checksByDate);
       setLoading(false);
     }
 
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await getCachedAuthUser(supabase);
 
       if (!user) {
-        if (!cached.challenge) {
+        if (!swrCached && !offlineCached.challenge) {
           router.replace('/login');
           return;
         }
       } else {
-        setUserEmail(user.email ?? 'Member');
+        const emailLabel = user.email ?? 'Member';
+        setUserEmail(emailLabel);
         setUserId(user.id);
 
-        // Fetch user profile
-        const { data: profile } = await supabase
-          .from('profiles')
-          .select('timezone, day_rollover_hour')
-          .eq('id', user.id)
-          .single();
+        const userSwr = getTodayCache(user.id);
+        if (userSwr && !force && isCacheFresh(userSwr.fetchedAt)) {
+          setLoading(false);
+          return;
+        }
 
-        const tz = profile?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-        const rHour = profile?.day_rollover_hour ?? 4;
+        // Fetch profile, active squad, and latest challenge in parallel
+        const [profileRes, activeSquad, challengeRes] = await Promise.all([
+          supabase
+            .from('profiles')
+            .select('timezone, day_rollover_hour')
+            .eq('id', user.id)
+            .maybeSingle(),
+          fetchActiveSquadForUser(supabase, user).catch((err) => {
+            console.warn('Squad lookup note:', err);
+            return null;
+          }),
+          supabase
+            .from('challenges')
+            .select('id, name, start_date, length_days, grace_days_total')
+            .eq('owner_id', user.id)
+            .order('created_at', { ascending: false })
+            .limit(1),
+        ]);
+
+        const tz =
+          profileRes.data?.timezone ||
+          Intl.DateTimeFormat().resolvedOptions().timeZone ||
+          'UTC';
+        const rHour = profileRes.data?.day_rollover_hour ?? 4;
         setUserTimezone(tz);
         setRolloverHour(rHour);
 
-        // Fetch user squad
-        const { data: squadMembership } = await supabase
-          .from('squad_members')
-          .select('squad_id')
-          .eq('user_id', user.id)
-          .limit(1);
+        const resolvedSquadId = activeSquad?.id ?? null;
+        setSquadId(resolvedSquadId);
 
-        if (squadMembership && squadMembership.length > 0) {
-          setSquadId(squadMembership[0].squad_id);
-        } else {
-          const { data: ownedSquad } = await supabase
-            .from('squads')
-            .select('id')
-            .eq('owner_id', user.id)
-            .limit(1);
-          if (ownedSquad && ownedSquad.length > 0) {
-            setSquadId(ownedSquad[0].id);
-          }
+        if (challengeRes.error) {
+          console.error('Challenge fetch error:', challengeRes.error.message);
         }
 
-        // Fetch active challenge
-        const { data: challenges, error: challengeError } = await supabase
-          .from('challenges')
-          .select('id, name, start_date, length_days, grace_days_total')
-          .eq('owner_id', user.id)
-          .order('created_at', { ascending: false })
-          .limit(1);
-
-        if (challengeError) {
-          console.error('Challenge fetch error:', challengeError.message);
-        }
-
+        const challenges = challengeRes.data;
         if (!challenges || challenges.length === 0) {
           router.replace('/new');
           return;
@@ -178,35 +203,34 @@ export const TodayScreen: React.FC = () => {
         const activeChallenge = challenges[0];
         setChallenge(activeChallenge);
 
-        // Fetch tasks
-        const { data: taskRows, error: taskError } = await supabase
-          .from('tasks')
-          .select('id, label, position, remind_minutes, remind_style')
-          .eq('challenge_id', activeChallenge.id)
-          .order('position', { ascending: true });
+        // Fetch tasks and checks in parallel
+        const [taskRes, checkRes] = await Promise.all([
+          supabase
+            .from('tasks')
+            .select('id, label, position, remind_minutes, remind_style')
+            .eq('challenge_id', activeChallenge.id)
+            .order('position', { ascending: true }),
+          supabase
+            .from('task_checks')
+            .select('id, task_id, date')
+            .eq('user_id', user.id)
+            .gte('date', activeChallenge.start_date),
+        ]);
 
-        if (taskError) {
-          console.error('Tasks fetch error:', taskError.message);
+        if (taskRes.error) {
+          console.error('Tasks fetch error:', taskRes.error.message);
+        }
+        if (checkRes.error) {
+          console.error('Checks fetch error:', checkRes.error.message);
         }
 
-        const currentTasks = taskRows || [];
+        const currentTasks = taskRes.data || [];
         setTasks(currentTasks);
-
-        // Fetch checks
-        const { data: checkRows, error: checkError } = await supabase
-          .from('task_checks')
-          .select('id, task_id, date')
-          .eq('user_id', user.id)
-          .gte('date', activeChallenge.start_date);
-
-        if (checkError) {
-          console.error('Checks fetch error:', checkError.message);
-        }
 
         const dateMap: Record<string, Set<string>> = {};
         const serializableDateMap: Record<string, string[]> = {};
 
-        (checkRows || []).forEach((c: TaskCheckItem) => {
+        (checkRes.data || []).forEach((c: TaskCheckItem) => {
           if (!dateMap[c.date]) {
             dateMap[c.date] = new Set<string>();
             serializableDateMap[c.date] = [];
@@ -217,8 +241,17 @@ export const TodayScreen: React.FC = () => {
 
         setChecksByDate(dateMap);
 
-        // Save fresh data to local cache
         saveTodayToCache({
+          challenge: activeChallenge,
+          tasks: currentTasks,
+          checksByDate: serializableDateMap,
+        });
+        setTodayCache({
+          userId: user.id,
+          userEmail: emailLabel,
+          timezone: tz,
+          rolloverHour: rHour,
+          squadId: resolvedSquadId,
           challenge: activeChallenge,
           tasks: currentTasks,
           checksByDate: serializableDateMap,
@@ -226,7 +259,7 @@ export const TodayScreen: React.FC = () => {
       }
     } catch (err: unknown) {
       console.error('Failed to load Today data from network:', err);
-      if (!cached.challenge) {
+      if (!swrCached && !offlineCached.challenge) {
         setLoadError('Unable to connect. Please check your internet connection and try again.');
       }
     } finally {
@@ -396,6 +429,10 @@ export const TodayScreen: React.FC = () => {
     };
     setChecksByDate(nextDateMap);
 
+    if (userId) {
+      updateTodayChecksInCache(userId, nextDateMap);
+    }
+
     // 2. Persist or queue offline
     if (userId) {
       if (!navigator.onLine) {
@@ -441,6 +478,7 @@ export const TodayScreen: React.FC = () => {
   };
 
   const handleSignOut = async () => {
+    clearAllAppCaches();
     await supabase.auth.signOut();
     router.push('/login');
     router.refresh();
@@ -453,7 +491,7 @@ export const TodayScreen: React.FC = () => {
   if (loadError) {
     return (
       <div className="flex-1 flex flex-col justify-center px-5 min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
-        <ErrorMessage message={loadError} onRetry={loadTodayData} />
+        <ErrorMessage message={loadError} onRetry={() => loadTodayData(true)} />
       </div>
     );
   }

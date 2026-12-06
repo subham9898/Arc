@@ -4,6 +4,8 @@ import React, { useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { Logo } from '@/components/Logo';
+import { getCachedAuthUser } from '@/lib/appCache';
+import { joinSquadByCode } from '@/lib/squadService';
 
 export default function JoinSquadPage() {
   const params = useParams();
@@ -16,6 +18,8 @@ export default function JoinSquadPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+
     async function joinSquad() {
       if (!code) {
         setErrorMessage('Invalid invite code.');
@@ -24,55 +28,37 @@ export default function JoinSquadPage() {
       }
 
       try {
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+        const user = await getCachedAuthUser(supabase);
 
         if (!user) {
-          // Redirect to login and return to this join URL
-          router.replace(`/login?next=/join/${code}`);
+          router.replace(`/login?next=${encodeURIComponent(`/join/${code}`)}`);
           return;
         }
 
+        if (!active) return;
         setStatusMessage('Looking up squad...');
 
-        // 1. Find squad by invite code
-        const { data: squad, error: squadError } = await supabase
-          .from('squads')
-          .select('id, name')
-          .eq('invite_code', code)
-          .single();
+        const joinedSquad = await joinSquadByCode(supabase, user, code);
 
-        if (squadError || !squad) {
-          setErrorMessage('Invalid or expired squad invite link.');
-          setLoading(false);
-          return;
-        }
-
-        setStatusMessage(`Joining ${squad.name}...`);
-
-        // 2. Add user to squad_members (or upsert if already joined)
-        const { error: joinError } = await supabase
-          .from('squad_members')
-          .upsert({
-            squad_id: squad.id,
-            user_id: user.id,
-          });
-
-        if (joinError) {
-          throw joinError;
-        }
-
-        // 3. Success! Redirect to /squad
+        if (!active) return;
+        setStatusMessage(`Joined ${joinedSquad.name}!`);
         router.replace('/squad');
       } catch (err: unknown) {
         console.error('Error joining squad:', err);
-        setErrorMessage('Could not join squad. Please try again.');
+        if (!active) return;
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Could not join squad. Please try again.';
+        setErrorMessage(msg);
         setLoading(false);
       }
     }
 
     joinSquad();
+    return () => {
+      active = false;
+    };
   }, [code, router, supabase]);
 
   return (
@@ -104,13 +90,13 @@ export default function JoinSquadPage() {
             <h2 className="font-heading font-bold text-lg text-ink">
               Invitation Error
             </h2>
-            <p className="text-sm text-ink-muted">
+            <p className="text-sm text-ink-muted break-words">
               {errorMessage}
             </p>
             <button
               type="button"
               onClick={() => router.push('/squad')}
-              className="mt-2 w-full h-[44px] rounded-[12px] bg-accent text-white font-semibold text-sm"
+              className="mt-2 w-full h-[44px] rounded-[12px] bg-accent text-white font-semibold text-sm min-h-touch"
             >
               Go to Squad
             </button>

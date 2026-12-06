@@ -4,6 +4,14 @@ import React, { useState, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { Logo } from '@/components/Logo';
+import { clearAllAppCaches } from '@/lib/appCache';
+
+function getSafeNextPath(nextParam: string | null): string {
+  if (!nextParam || !nextParam.startsWith('/') || nextParam.startsWith('//')) {
+    return '/';
+  }
+  return nextParam;
+}
 
 function LoginForm() {
   const router = useRouter();
@@ -15,6 +23,8 @@ function LoginForm() {
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
+
+  const nextPath = getSafeNextPath(searchParams.get('next'));
 
   // Initial error from URL if any
   const urlError = searchParams.get('error');
@@ -75,15 +85,17 @@ function LoginForm() {
         if (error) {
           setErrorMessage(getFriendlyErrorMessage(error.message));
         } else {
-          router.push('/');
+          clearAllAppCaches();
+          router.push(nextPath);
           router.refresh();
         }
       } else {
+        const callbackUrl = `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`;
         const { error, data } = await supabase.auth.signUp({
           email: trimmedEmail,
           password,
           options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback`,
+            emailRedirectTo: callbackUrl,
           },
         });
 
@@ -91,7 +103,8 @@ function LoginForm() {
           setErrorMessage(getFriendlyErrorMessage(error.message));
         } else if (data.session) {
           // Auto signed in (email confirmation disabled in Supabase)
-          router.push('/');
+          clearAllAppCaches();
+          router.push(nextPath);
           router.refresh();
         } else {
           // Email confirmation required
@@ -114,10 +127,11 @@ function LoginForm() {
     setGoogleLoading(true);
 
     try {
+      clearAllAppCaches();
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: `${window.location.origin}/auth/callback`,
+          redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(nextPath)}`,
         },
       });
 

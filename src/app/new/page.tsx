@@ -3,6 +3,11 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
+import {
+  getCachedAuthUser,
+  ensureUserProfile,
+  invalidateAllDataCaches,
+} from '@/lib/appCache';
 
 interface TaskDraft {
   id: string;
@@ -68,9 +73,7 @@ export default function NewChallengePage() {
   // Ensure user is signed in
   useEffect(() => {
     async function checkAuth() {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await getCachedAuthUser(supabase);
       if (!user) {
         router.replace('/login');
       }
@@ -211,14 +214,14 @@ export default function NewChallengePage() {
     setLoading(true);
 
     try {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const user = await getCachedAuthUser(supabase);
 
       if (!user) {
         router.replace('/login');
         return;
       }
+
+      await ensureUserProfile(supabase, user);
 
       // Format start date as YYYY-MM-DD
       const startYear = startDate.getFullYear();
@@ -244,15 +247,34 @@ export default function NewChallengePage() {
       }
 
       // 2. Insert tasks
-      const taskRows = tasks.map((t, idx) => ({
-        challenge_id: challengeData.id,
-        label: t.label,
-        position: idx,
-        remind_minutes: t.remindMinutes,
-        remind_style: 'notification',
-        skip_if_done: true,
-        follow_up: true,
-      }));
+      const taskRows = tasks.map((t, idx) => {
+        let remindStyle = 'notification';
+        let skipIfDone = true;
+        let followUp = true;
+        try {
+          const raw = localStorage.getItem(`arc_draft_reminder_${idx}`);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (parsed.remindStyle === 'alarm' || parsed.remindStyle === 'notification') {
+              remindStyle = parsed.remindStyle;
+            }
+            if (typeof parsed.skipIfDone === 'boolean') skipIfDone = parsed.skipIfDone;
+            if (typeof parsed.followUp === 'boolean') followUp = parsed.followUp;
+            localStorage.removeItem(`arc_draft_reminder_${idx}`);
+          }
+        } catch {
+          // Ignore malformed draft
+        }
+        return {
+          challenge_id: challengeData.id,
+          label: t.label,
+          position: idx,
+          remind_minutes: t.remindMinutes,
+          remind_style: remindStyle,
+          skip_if_done: skipIfDone,
+          follow_up: followUp,
+        };
+      });
 
       const { error: tasksError } = await supabase.from('tasks').insert(taskRows);
 
@@ -260,7 +282,7 @@ export default function NewChallengePage() {
         throw new Error(tasksError.message);
       }
 
-      // Redirect to /today on success
+      invalidateAllDataCaches();
       router.push('/today');
       router.refresh();
     } catch (err: unknown) {

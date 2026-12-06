@@ -9,6 +9,7 @@ import {
   scheduleNativeTaskAlarm,
   cancelNativeTaskAlarm,
 } from '@/lib/nativeAlarms';
+import { updateTodayTaskReminderInCache } from '@/lib/appCache';
 
 function ReminderEditor() {
   const params = useParams();
@@ -151,6 +152,7 @@ function ReminderEditor() {
 
       if (error) throw error;
 
+      updateTodayTaskReminderInCache(taskId, remindMinutes, remindStyle);
       router.push('/today');
       router.refresh();
     } catch (err: unknown) {
@@ -188,6 +190,7 @@ function ReminderEditor() {
 
       if (error) throw error;
 
+      updateTodayTaskReminderInCache(taskId, null, 'notification');
       router.push('/today');
       router.refresh();
     } catch (err: unknown) {

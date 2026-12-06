@@ -2,17 +2,12 @@
 
 import React, { useEffect, useState, useCallback } from 'react';
 import { createClient } from '@/utils/supabase/client';
-
-interface SquadMemberProgress {
-  user_id: string;
-  username: string;
-  display_name: string;
-  is_you: boolean;
-  tasks_done_today: number;
-  tasks_total_today: number;
-  is_today_complete: boolean;
-  consistency_percent: number;
-}
+import {
+  getSquadStripCache,
+  setSquadStripCache,
+  isCacheFresh,
+  type SquadMemberCache,
+} from '@/lib/appCache';
 
 interface SquadStripProps {
   squadId: string | null;
@@ -20,35 +15,49 @@ interface SquadStripProps {
 
 export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
   const supabase = createClient();
-  const [members, setMembers] = useState<SquadMemberProgress[]>([]);
+  const [members, setMembers] = useState<SquadMemberCache[]>([]);
   const [loading, setLoading] = useState(true);
 
-  // Fetch squad progress via the secure aggregate RPC function
-  const fetchProgress = useCallback(async () => {
-    if (!squadId) {
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const { data, error } = await supabase.rpc('get_squad_progress', {
-        p_squad_id: squadId,
-      });
-
-      if (error) {
-        console.error('Error loading squad strip progress:', error.message);
-      } else if (data) {
-        setMembers(data);
+  const fetchProgress = useCallback(
+    async (force = false) => {
+      if (!squadId) {
+        setMembers([]);
+        setLoading(false);
+        return;
       }
-    } catch (err: unknown) {
-      console.error('Squad strip fetch error:', err);
-    } finally {
-      setLoading(false);
-    }
-  }, [squadId, supabase]);
+
+      const cached = getSquadStripCache(squadId);
+      if (cached) {
+        setMembers(cached.members);
+        setLoading(false);
+        if (!force && isCacheFresh(cached.fetchedAt)) {
+          return;
+        }
+      }
+
+      try {
+        const { data, error } = await supabase.rpc('get_squad_progress', {
+          p_squad_id: squadId,
+        });
+
+        if (error) {
+          console.error('Error loading squad strip progress:', error.message);
+        } else if (data) {
+          const rows = data as SquadMemberCache[];
+          setMembers(rows);
+          setSquadStripCache(squadId, rows);
+        }
+      } catch (err: unknown) {
+        console.error('Squad strip fetch error:', err);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [squadId, supabase]
+  );
 
   useEffect(() => {
-    fetchProgress();
+    fetchProgress(false);
 
     if (!squadId) return;
 
@@ -63,7 +72,7 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
           table: 'task_checks',
         },
         () => {
-          fetchProgress();
+          fetchProgress(true);
         }
       )
       .subscribe();
@@ -106,7 +115,6 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
               ? Math.min(1, member.tasks_done_today / member.tasks_total_today)
               : 0;
 
-          // SVG circular progress ring calculations
           const radius = 22;
           const circumference = 2 * Math.PI * radius;
           const strokeDashoffset = circumference - ratio * circumference;
@@ -117,13 +125,8 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
               className="flex flex-col items-center gap-1.5 shrink-0"
               title={`${member.display_name}: ${member.tasks_done_today}/${member.tasks_total_today} done today`}
             >
-              {/* Progress Ring with Avatar inside */}
               <div className="relative w-12 h-12 flex items-center justify-center">
-                <svg
-                  className="w-12 h-12 -rotate-90"
-                  viewBox="0 0 52 52"
-                >
-                  {/* Background Track */}
+                <svg className="w-12 h-12 -rotate-90" viewBox="0 0 52 52">
                   <circle
                     cx="26"
                     cy="26"
@@ -132,7 +135,6 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
                     stroke="#DDE4EC"
                     strokeWidth="3"
                   />
-                  {/* Progress Arc */}
                   {ratio > 0 && (
                     <circle
                       cx="26"
@@ -149,7 +151,6 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
                   )}
                 </svg>
 
-                {/* Inner Initial Avatar */}
                 <div
                   className={`absolute inset-1.5 rounded-full flex items-center justify-center font-heading font-bold text-sm ${
                     member.is_today_complete
@@ -161,7 +162,6 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
                 </div>
               </div>
 
-              {/* Name */}
               <span className="text-xs font-medium text-ink truncate max-w-[56px] text-center">
                 {member.is_you ? 'You' : member.display_name}
               </span>

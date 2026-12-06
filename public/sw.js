@@ -1,5 +1,5 @@
 // Arc Service Worker with Offline Caching
-const CACHE_NAME = 'arc-cache-v2';
+const CACHE_NAME = 'arc-cache-v3';
 
 const STATIC_ASSETS = [
   '/',
@@ -42,10 +42,13 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
 
-  // Skip chrome extension and external schemes
+  // Skip chrome extension, dev HMR, API, and external schemes
   if (!url.protocol.startsWith('http')) return;
+  if (url.pathname.startsWith('/_next/webpack-hmr') || url.pathname.startsWith('/api/')) {
+    return;
+  }
 
-  // For API or Supabase requests, use network-first with no cache fallback
+  // For Supabase requests, always go direct to network
   if (url.hostname.includes('supabase.co')) {
     return;
   }
@@ -70,6 +73,11 @@ self.addEventListener('fetch', (event) => {
           return fallback || new Response('Offline', { status: 503 });
         })
     );
+    return;
+  }
+
+  // Skip caching RSC flight payloads dynamically so Next.js router state stays fresh
+  if (url.searchParams.has('_rsc')) {
     return;
   }
 
