@@ -1,0 +1,21 @@
+name: Arc Reminder Cron
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-reminders:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Arc reminder sender
+        env:
+          ARC_SITE_URL: ${{ secrets.ARC_SITE_URL }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$ARC_SITE_URL" ]; then
+            echo "ARC_SITE_URL secret not configured; skipping."
+            exit 0
+          fi
+          curl -fsS -H "Authorization: Bearer ${CRON_SECRET}" "${ARC_SITE_URL%/}/api/cron/reminders"

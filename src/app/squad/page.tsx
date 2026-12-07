@@ -18,10 +18,14 @@ import {
   type SquadMemberCache,
 } from '@/lib/appCache';
 import {
-  fetchActiveSquadForUser,
+  fetchUserSquads,
   createOrGetSquad,
   joinSquadByCode,
   leaveSquad,
+  switchActiveSquad,
+  renameSquad,
+  regenerateInviteCode,
+  removeSquadMember,
   copyTextWithFallback,
 } from '@/lib/squadService';
 
@@ -34,6 +38,7 @@ export default function SquadPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [squad, setSquad] = useState<SquadInfoCache | null>(null);
+  const [allSquads, setAllSquads] = useState<SquadInfoCache[]>([]);
   const [members, setMembers] = useState<SquadMemberCache[]>([]);
   const [userTimezone, setUserTimezone] = useState<string>('UTC');
   const [rolloverHour, setRolloverHour] = useState<number>(4);
@@ -42,7 +47,14 @@ export default function SquadPage() {
   const [nudgeLoadingId, setNudgeLoadingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  // Join-by-code state
+  // Create / Rename / Join state
+  const [newSquadName, setNewSquadName] = useState('');
+  const [isRenaming, setIsRenaming] = useState(false);
+  const [renameInput, setRenameInput] = useState('');
+  const [savingRename, setSavingRename] = useState(false);
+  const [rotatingCode, setRotatingCode] = useState(false);
+  const [removingUserId, setRemovingUserId] = useState<string | null>(null);
+
   const [joinInput, setJoinInput] = useState('');
   const [joining, setJoining] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -62,23 +74,21 @@ export default function SquadPage() {
       const force = options?.force ?? false;
       setLoadError(null);
 
-      // Deduplicate simultaneous calls
       if (inFlightRef.current && !force) {
         return inFlightRef.current;
       }
 
       const task = (async () => {
-        // Hydrate immediately from cache for instant tab switches
         const existingCache = getSquadCache();
         if (existingCache) {
           setUserId(existingCache.userId);
           setSquad(existingCache.squad);
+          setAllSquads(existingCache.allSquads || (existingCache.squad ? [existingCache.squad] : []));
           setMembers(existingCache.members);
           setUserTimezone(existingCache.timezone);
           setRolloverHour(existingCache.rolloverHour);
           setLoading(false);
 
-          // Skip network refetch if cache is still fresh and not forced
           if (!force && isCacheFresh(existingCache.fetchedAt)) {
             return;
           }
@@ -95,10 +105,10 @@ export default function SquadPage() {
 
           setUserId(user.id);
 
-          // Re-check user-scoped cache
           const userCache = getSquadCache(user.id);
           if (userCache && !force && isCacheFresh(userCache.fetchedAt)) {
             setSquad(userCache.squad);
+            setAllSquads(userCache.allSquads || (userCache.squad ? [userCache.squad] : []));
             setMembers(userCache.members);
             setUserTimezone(userCache.timezone);
             setRolloverHour(userCache.rolloverHour);
@@ -106,14 +116,13 @@ export default function SquadPage() {
             return;
           }
 
-          // Fetch profile timezone/rollover and active squad in parallel
-          const [profileRes, currentSquad] = await Promise.all([
+          const [profileRes, squadsList] = await Promise.all([
             supabase
               .from('profiles')
               .select('timezone, day_rollover_hour')
               .eq('id', user.id)
               .maybeSingle(),
-            fetchActiveSquadForUser(supabase, user),
+            fetchUserSquads(supabase, user),
           ]);
 
           const tz =
@@ -125,6 +134,8 @@ export default function SquadPage() {
           setUserTimezone(tz);
           setRolloverHour(rHour);
 
+          const currentSquad = squadsList[0] ?? null;
+          setAllSquads(squadsList);
           setSquad(currentSquad);
 
           let progressMembers: SquadMemberCache[] = [];
@@ -147,6 +158,7 @@ export default function SquadPage() {
           setSquadCache({
             userId: user.id,
             squad: currentSquad,
+            allSquads: squadsList,
             members: progressMembers,
             timezone: tz,
             rolloverHour: rHour,
@@ -179,7 +191,6 @@ export default function SquadPage() {
     loadSquadData();
   }, [loadSquadData]);
 
-  // Create or Reuse Squad & Copy Invite Link
   const handleCopyInviteLink = async () => {
     setActionError(null);
     try {
@@ -191,8 +202,9 @@ export default function SquadPage() {
 
       let activeSquad = squad;
       if (!activeSquad) {
-        activeSquad = await createOrGetSquad(supabase, user);
+        activeSquad = await createOrGetSquad(supabase, user, newSquadName || 'Squad');
         setSquad(activeSquad);
+        setNewSquadName('');
         await loadSquadData({ force: true });
       }
 
@@ -214,26 +226,24 @@ export default function SquadPage() {
     }
   };
 
-  // Native Web Share sheet when supported
   const handleShareInvite = async () => {
     if (!squad) return;
     const inviteUrl = `${window.location.origin}/join/${squad.invite_code}`;
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({
-          title: 'Join my Arc Squad',
-          text: `Join my Arc squad with code ${squad.invite_code}:`,
+          title: `Join ${squad.name} on Arc`,
+          text: `Join ${squad.name} on Arc with code ${squad.invite_code}:`,
           url: inviteUrl,
         });
         return;
       } catch {
-        // User cancelled or share unsupported; fall back to copy
+        // Fallback to copy
       }
     }
     handleCopyInviteLink();
   };
 
-  // Join a friend's squad by code or URL directly inside /squad
   const handleJoinByCode = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!joinInput.trim()) return;
@@ -266,7 +276,79 @@ export default function SquadPage() {
     }
   };
 
-  // Leave current squad
+  const handleSwitchSquad = async (targetSquadId: string) => {
+    if (!squad || squad.id === targetSquadId) return;
+    setActionError(null);
+    try {
+      const user = await getCachedAuthUser(supabase);
+      if (!user) return;
+      await switchActiveSquad(supabase, user, targetSquadId);
+      await loadSquadData({ force: true });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not switch squad.';
+      setActionError(msg);
+    }
+  };
+
+  const handleRenameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!squad || !renameInput.trim()) return;
+    setSavingRename(true);
+    setActionError(null);
+
+    try {
+      const user = await getCachedAuthUser(supabase);
+      if (!user) return;
+      const updated = await renameSquad(supabase, user, squad.id, renameInput);
+      setSquad(updated);
+      setIsRenaming(false);
+      showToast('Squad name updated.');
+      await loadSquadData({ force: true });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not rename squad.';
+      setActionError(msg);
+    } finally {
+      setSavingRename(false);
+    }
+  };
+
+  const handleRotateInvite = async () => {
+    if (!squad) return;
+    setRotatingCode(true);
+    setActionError(null);
+
+    try {
+      const user = await getCachedAuthUser(supabase);
+      if (!user) return;
+      const updated = await regenerateInviteCode(supabase, user, squad.id);
+      setSquad(updated);
+      showToast('New invite code generated.');
+      await loadSquadData({ force: true });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not rotate invite code.';
+      setActionError(msg);
+    } finally {
+      setRotatingCode(false);
+    }
+  };
+
+  const handleRemoveMember = async (targetUserId: string, displayName: string) => {
+    if (!squad) return;
+    setRemovingUserId(targetUserId);
+    setActionError(null);
+
+    try {
+      await removeSquadMember(supabase, squad.id, targetUserId);
+      showToast(`Removed ${displayName} from ${squad.name}.`);
+      await loadSquadData({ force: true });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not remove member.';
+      setActionError(msg);
+    } finally {
+      setRemovingUserId(null);
+    }
+  };
+
   const handleLeaveSquad = async () => {
     if (!squad || !userId) return;
     setLeaving(true);
@@ -288,14 +370,12 @@ export default function SquadPage() {
     }
   };
 
-  // Handle Nudge Action
   const handleNudge = async (targetUserId: string) => {
     if (!userId) return;
 
     setNudgeLoadingId(targetUserId);
     setActionError(null);
 
-    // Optimistic update
     const updatedMembers = members.map((m) =>
       m.user_id === targetUserId ? { ...m, nudged_today: true } : m
     );
@@ -319,13 +399,13 @@ export default function SquadPage() {
         setSquadCache({
           userId,
           squad,
+          allSquads,
           members: updatedMembers,
           timezone: userTimezone,
           rolloverHour,
         });
       }
 
-      // Best-effort Web Push notification to the friend
       fetch('/api/push/nudge', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -339,7 +419,6 @@ export default function SquadPage() {
     }
   };
 
-  // Dynamic ranking headline
   const rankHeadline = React.useMemo(() => {
     if (!members || members.length === 0) return null;
 
@@ -362,6 +441,8 @@ export default function SquadPage() {
 
     return `You are ${rankSuffix}, ${Math.max(0, diff)}% behind ${leader.display_name}.`;
   }, [members]);
+
+  const isOwner = Boolean(squad && userId && squad.owner_id === userId);
 
   if (loading) {
     return <SquadSkeleton />;
@@ -407,10 +488,79 @@ export default function SquadPage() {
 
       {/* Main Content */}
       <main className="flex-1 px-4 sm:px-5 pt-3">
-        {/* Title */}
-        <h1 className="font-heading font-bold text-[30px] sm:text-[34px] leading-tight text-ink">
-          Squad
-        </h1>
+        {/* Multi-Squad Switcher */}
+        {allSquads.length > 1 && (
+          <div className="mb-3 flex items-center gap-2 overflow-x-auto pb-1">
+            {allSquads.map((sq) => {
+              const active = sq.id === squad?.id;
+              return (
+                <button
+                  key={sq.id}
+                  type="button"
+                  onClick={() => handleSwitchSquad(sq.id)}
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-colors min-h-touch flex items-center ${
+                    active
+                      ? 'bg-ink text-white'
+                      : 'bg-white border border-card-border text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {sq.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Title + Owner Rename */}
+        <div className="flex items-center justify-between gap-2">
+          {isRenaming && squad ? (
+            <form onSubmit={handleRenameSubmit} className="flex-1 flex items-center gap-2">
+              <input
+                type="text"
+                value={renameInput}
+                onChange={(e) => setRenameInput(e.target.value)}
+                maxLength={40}
+                placeholder="Squad name"
+                aria-label="Squad name"
+                className="flex-1 min-w-0 h-[44px] px-3 rounded-xl bg-white border border-[#CBD5E1] text-base font-heading font-bold text-ink outline-none focus:border-accent"
+                autoFocus
+              />
+              <button
+                type="submit"
+                disabled={savingRename || !renameInput.trim()}
+                className="h-[44px] px-3 rounded-xl bg-accent text-white text-xs font-semibold min-h-touch"
+              >
+                {savingRename ? 'Saving' : 'Save'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsRenaming(false)}
+                className="h-[44px] px-2.5 rounded-xl border border-card-border bg-white text-xs font-semibold text-ink-muted min-h-touch"
+              >
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <>
+              <h1 className="font-heading font-bold text-[30px] sm:text-[34px] leading-tight text-ink truncate">
+                {squad ? squad.name : 'Squad'}
+              </h1>
+              {isOwner && squad && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRenameInput(squad.name);
+                    setIsRenaming(true);
+                  }}
+                  aria-label="Rename squad"
+                  className="text-xs font-semibold text-accent hover:underline px-2 py-1 min-h-touch shrink-0"
+                >
+                  Rename
+                </button>
+              )}
+            </>
+          )}
+        </div>
 
         {/* Subheadings */}
         {rankHeadline && (
@@ -459,6 +609,24 @@ export default function SquadPage() {
         {/* Squad Members Card or Empty State */}
         {!squad ? (
           <div className="mt-6 space-y-4">
+            <div className="bg-white rounded-2xl border border-card-border p-4 shadow-2xs">
+              <label
+                htmlFor="new-squad-name"
+                className="block font-heading font-bold text-sm text-ink mb-2"
+              >
+                Name your squad (optional)
+              </label>
+              <input
+                id="new-squad-name"
+                type="text"
+                value={newSquadName}
+                onChange={(e) => setNewSquadName(e.target.value)}
+                maxLength={40}
+                placeholder="e.g. Winter Crew"
+                className="w-full h-[44px] px-3.5 rounded-[12px] bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+              />
+            </div>
+
             <EmptyState
               title="No squad yet"
               description="A squad is a small group of up to 8 friends. Compare daily consistency, nudge each other, and stay accountable."
@@ -466,7 +634,6 @@ export default function SquadPage() {
               onAction={handleCopyInviteLink}
             />
 
-            {/* Join a Friend's Squad Form */}
             <form
               onSubmit={handleJoinByCode}
               className="bg-white rounded-2xl border border-card-border p-4 shadow-2xs space-y-3"
@@ -534,7 +701,7 @@ export default function SquadPage() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+                      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
                         {!member.is_you && !member.is_today_complete && (
                           <button
                             type="button"
@@ -560,9 +727,31 @@ export default function SquadPage() {
                           </button>
                         )}
 
-                        <span className="font-heading font-bold text-lg sm:text-xl text-ink min-w-[44px] text-right">
+                        <span className="font-heading font-bold text-lg sm:text-xl text-ink min-w-[42px] text-right">
                           {member.consistency_percent}%
                         </span>
+
+                        {isOwner && !member.is_you && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveMember(member.user_id, member.display_name)}
+                            disabled={removingUserId === member.user_id}
+                            aria-label={`Remove ${member.display_name} from squad`}
+                            title={`Remove ${member.display_name}`}
+                            className="w-9 h-11 flex items-center justify-center rounded-lg text-ink-muted hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50"
+                          >
+                            <svg
+                              className="w-4 h-4 stroke-current"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                            >
+                              <line x1="18" y1="6" x2="6" y2="18" />
+                              <line x1="6" y1="6" x2="18" y2="18" />
+                            </svg>
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -574,8 +763,8 @@ export default function SquadPage() {
               )}
             </div>
 
-            {/* Invite Code Pill & Share Actions */}
-            <div className="mt-4 bg-white rounded-2xl border border-card-border p-3.5 shadow-2xs flex items-center justify-between gap-3">
+            {/* Invite Code Pill & Owner Rotate + Share Actions */}
+            <div className="mt-4 bg-white rounded-2xl border border-card-border p-3.5 shadow-2xs flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                   Squad invite code
@@ -584,13 +773,25 @@ export default function SquadPage() {
                   {squad.invite_code}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={handleShareInvite}
-                className="px-3.5 py-2 rounded-xl bg-accent-tint text-accent font-semibold text-xs hover:bg-blue-100 transition-colors min-h-touch shrink-0"
-              >
-                Share code
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {isOwner && (
+                  <button
+                    type="button"
+                    onClick={handleRotateInvite}
+                    disabled={rotatingCode}
+                    className="px-3 py-2 rounded-xl border border-card-border bg-frost text-ink-muted hover:text-ink font-semibold text-xs transition-colors min-h-touch disabled:opacity-50"
+                  >
+                    {rotatingCode ? '...' : 'New code'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleShareInvite}
+                  className="px-3.5 py-2 rounded-xl bg-accent-tint text-accent font-semibold text-xs hover:bg-blue-100 transition-colors min-h-touch"
+                >
+                  Share code
+                </button>
+              </div>
             </div>
 
             {/* Copy Invite Link Button & Secondary Join/Leave Controls */}
@@ -615,14 +816,13 @@ export default function SquadPage() {
                 <span>Copy invite link</span>
               </button>
 
-              {/* Toggle Join another squad / Leave */}
               <div className="flex items-center justify-between gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => setShowJoinForm((prev) => !prev)}
                   className="text-xs font-semibold text-accent hover:underline min-h-touch px-1"
                 >
-                  {showJoinForm ? 'Hide invite code box' : 'Join a different squad by code'}
+                  {showJoinForm ? 'Hide invite code box' : 'Join another squad by code'}
                 </button>
                 <button
                   type="button"
@@ -657,7 +857,6 @@ export default function SquadPage() {
                 </form>
               )}
 
-              {/* Privacy Note */}
               <div className="flex items-center gap-2 pt-1 text-xs text-ink-muted justify-center">
                 <svg
                   className="w-3.5 h-3.5 text-ink-muted shrink-0"
@@ -676,7 +875,6 @@ export default function SquadPage() {
         )}
       </main>
 
-      {/* Bottom Navigation */}
       <BottomNav />
     </div>
   );

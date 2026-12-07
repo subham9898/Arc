@@ -1,5 +1,5 @@
 /**
- * Shared Squad helpers: creation, invite code extraction, joining, leaving, and clipboard fallback.
+ * Shared Squad helpers: creation, multi-squad listing/switching, naming, moderation, and clipboard fallback.
  */
 import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { ensureUserProfile, invalidateSquadCache, type SquadInfoCache } from '@/lib/appCache';
@@ -8,13 +8,11 @@ export function extractInviteCode(input: string): string {
   const trimmed = input.trim();
   if (!trimmed) return '';
 
-  // Support full URLs like https://arc.app/join/abc12345 or /join/abc12345
   const joinMatch = trimmed.match(/\/join\/([a-zA-Z0-9_-]+)/i);
   if (joinMatch && joinMatch[1]) {
     return joinMatch[1].trim();
   }
 
-  // Fallback: take last non-empty path segment without query/hash
   const withoutQuery = trimmed.split('?')[0].split('#')[0];
   const segments = withoutQuery.split('/').filter(Boolean);
   return (segments[segments.length - 1] || trimmed).trim();
@@ -46,7 +44,7 @@ export async function copyTextWithFallback(text: string): Promise<boolean> {
       return true;
     }
   } catch {
-    // Fall through to execCommand fallback (e.g. non-HTTPS LAN or WebView)
+    // Fall through to execCommand fallback
   }
 
   try {
@@ -69,17 +67,16 @@ export async function copyTextWithFallback(text: string): Promise<boolean> {
   return false;
 }
 
-export async function fetchActiveSquadForUser(
+export async function fetchUserSquads(
   supabase: SupabaseClient,
   user: User
-): Promise<SquadInfoCache | null> {
-  // Order by most recently joined so joining a friend's squad switches into it immediately
+): Promise<SquadInfoCache[]> {
   const { data: memberRows, error: memberError } = await supabase
     .from('squad_members')
-    .select('squad_id, joined_at, squads(id, name, invite_code)')
+    .select('squad_id, joined_at, squads(id, name, invite_code, owner_id)')
     .eq('user_id', user.id)
     .order('joined_at', { ascending: false })
-    .limit(1);
+    .limit(10);
 
   if (memberError) {
     if (isInfiniteRecursionError(memberError)) {
@@ -90,26 +87,33 @@ export async function fetchActiveSquadForUser(
     throw memberError;
   }
 
-  if (memberRows && memberRows.length > 0 && memberRows[0].squads) {
-    const sq = Array.isArray(memberRows[0].squads)
-      ? memberRows[0].squads[0]
-      : memberRows[0].squads;
-    if (sq) {
-      return {
+  const list: SquadInfoCache[] = [];
+  const seenIds = new Set<string>();
+
+  for (const row of memberRows || []) {
+    const sq = Array.isArray(row.squads) ? row.squads[0] : row.squads;
+    if (sq && !seenIds.has(sq.id)) {
+      seenIds.add(sq.id);
+      list.push({
         id: sq.id,
         name: sq.name,
         invite_code: sq.invite_code,
-      };
+        owner_id: sq.owner_id,
+      });
     }
+  }
+
+  if (list.length > 0) {
+    return list;
   }
 
   // Fallback: check if user owns a squad without a squad_members row
   const { data: ownedSquads, error: ownedError } = await supabase
     .from('squads')
-    .select('id, name, invite_code')
+    .select('id, name, invite_code, owner_id')
     .eq('owner_id', user.id)
     .order('created_at', { ascending: false })
-    .limit(1);
+    .limit(5);
 
   if (ownedError) {
     if (isInfiniteRecursionError(ownedError)) {
@@ -128,21 +132,35 @@ export async function fetchActiveSquadForUser(
         { squad_id: owned.id, user_id: user.id },
         { onConflict: 'squad_id,user_id', ignoreDuplicates: true }
       );
-    return owned;
+    return ownedSquads.map((s) => ({
+      id: s.id,
+      name: s.name,
+      invite_code: s.invite_code,
+      owner_id: s.owner_id,
+    }));
   }
 
-  return null;
+  return [];
+}
+
+export async function fetchActiveSquadForUser(
+  supabase: SupabaseClient,
+  user: User
+): Promise<SquadInfoCache | null> {
+  const squads = await fetchUserSquads(supabase, user);
+  return squads[0] ?? null;
 }
 
 export async function createOrGetSquad(
   supabase: SupabaseClient,
-  user: User
+  user: User,
+  squadName = 'Squad'
 ): Promise<SquadInfoCache> {
   await ensureUserProfile(supabase, user);
+  const cleanName = squadName.trim() || 'Squad';
 
-  // Prefer atomic server RPC when migration is applied
   const { data: rpcData, error: rpcError } = await supabase.rpc('create_or_get_my_squad', {
-    p_name: 'Squad',
+    p_name: cleanName,
   });
 
   if (!rpcError && rpcData) {
@@ -153,6 +171,7 @@ export async function createOrGetSquad(
         id: row.id,
         name: row.name,
         invite_code: row.invite_code,
+        owner_id: user.id,
       };
     }
   }
@@ -161,17 +180,16 @@ export async function createOrGetSquad(
     throw new Error(rpcError.message || 'Could not create squad.');
   }
 
-  // Fallback path if RPC is not yet installed
   const existing = await fetchActiveSquadForUser(supabase, user);
   if (existing) return existing;
 
   const { data: newSquad, error: insertError } = await supabase
     .from('squads')
     .insert({
-      name: 'Squad',
+      name: cleanName,
       owner_id: user.id,
     })
-    .select('id, name, invite_code')
+    .select('id, name, invite_code, owner_id')
     .single();
 
   if (insertError || !newSquad) {
@@ -205,7 +223,6 @@ export async function joinSquadByCode(
 
   await ensureUserProfile(supabase, user);
 
-  // Prefer atomic server RPC when migration is applied
   const { data: rpcData, error: rpcError } = await supabase.rpc('join_squad_by_code', {
     p_invite_code: cleanCode,
   });
@@ -226,10 +243,9 @@ export async function joinSquadByCode(
     throw new Error(rpcError.message || 'Could not join squad.');
   }
 
-  // Fallback path if RPC is not yet installed
   const { data: squad, error: squadError } = await supabase
     .from('squads')
-    .select('id, name, invite_code')
+    .select('id, name, invite_code, owner_id')
     .ilike('invite_code', cleanCode)
     .limit(1)
     .single();
@@ -269,6 +285,134 @@ export async function joinSquadByCode(
 
   invalidateSquadCache();
   return squad;
+}
+
+export async function switchActiveSquad(
+  supabase: SupabaseClient,
+  user: User,
+  squadId: string
+): Promise<void> {
+  const { error } = await supabase
+    .from('squad_members')
+    .update({ joined_at: new Date().toISOString() })
+    .eq('squad_id', squadId)
+    .eq('user_id', user.id);
+
+  if (error) {
+    throw new Error(error.message || 'Could not switch squad.');
+  }
+
+  invalidateSquadCache();
+}
+
+export async function renameSquad(
+  supabase: SupabaseClient,
+  user: User,
+  squadId: string,
+  newName: string
+): Promise<SquadInfoCache> {
+  const cleanName = newName.trim();
+  if (!cleanName) {
+    throw new Error('Squad name cannot be empty.');
+  }
+
+  const { data: rpcData, error: rpcError } = await supabase.rpc('rename_squad', {
+    p_squad_id: squadId,
+    p_name: cleanName,
+  });
+
+  if (!rpcError && rpcData) {
+    const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+    invalidateSquadCache();
+    return row;
+  }
+
+  if (rpcError && !isMissingFunctionError(rpcError)) {
+    throw new Error(rpcError.message || 'Could not rename squad.');
+  }
+
+  const { data, error } = await supabase
+    .from('squads')
+    .update({ name: cleanName })
+    .eq('id', squadId)
+    .eq('owner_id', user.id)
+    .select('id, name, invite_code, owner_id')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'Only the squad owner can rename this squad.');
+  }
+
+  invalidateSquadCache();
+  return data;
+}
+
+export async function regenerateInviteCode(
+  supabase: SupabaseClient,
+  user: User,
+  squadId: string
+): Promise<SquadInfoCache> {
+  const { data: rpcData, error: rpcError } = await supabase.rpc('regenerate_squad_invite', {
+    p_squad_id: squadId,
+  });
+
+  if (!rpcError && rpcData) {
+    const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+    invalidateSquadCache();
+    return row;
+  }
+
+  if (rpcError && !isMissingFunctionError(rpcError)) {
+    throw new Error(rpcError.message || 'Could not rotate invite code.');
+  }
+
+  const newCode = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+  const { data, error } = await supabase
+    .from('squads')
+    .update({ invite_code: newCode })
+    .eq('id', squadId)
+    .eq('owner_id', user.id)
+    .select('id, name, invite_code, owner_id')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'Only the squad owner can rotate invite codes.');
+  }
+
+  invalidateSquadCache();
+  return data;
+}
+
+export async function removeSquadMember(
+  supabase: SupabaseClient,
+  squadId: string,
+  targetUserId: string
+): Promise<void> {
+  const { error: rpcError } = await supabase.rpc('remove_squad_member', {
+    p_squad_id: squadId,
+    p_target_user_id: targetUserId,
+  });
+
+  if (!rpcError) {
+    invalidateSquadCache();
+    return;
+  }
+
+  if (!isMissingFunctionError(rpcError)) {
+    throw new Error(rpcError.message || 'Could not remove member.');
+  }
+
+  const { error } = await supabase
+    .from('squad_members')
+    .delete()
+    .eq('squad_id', squadId)
+    .eq('user_id', targetUserId);
+
+  if (error) {
+    throw new Error(error.message || 'Could not remove member.');
+  }
+
+  invalidateSquadCache();
 }
 
 export async function leaveSquad(

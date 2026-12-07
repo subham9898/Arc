@@ -1,14 +1,14 @@
 'use client';
 
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, Suspense } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { Logo } from '@/components/Logo';
+import { getCurrentAppDate, getChallengeLifecycleStatus } from '@/lib/challengeLogic';
 import {
   getCachedAuthUser,
   ensureUserProfile,
-  invalidateAllDataCaches,
   clearAllAppCaches,
 } from '@/lib/appCache';
 import { subscribeUserToWebPush, isWebPushSupported } from '@/lib/webPushClient';
@@ -40,9 +40,20 @@ const ROLLOVER_HOURS = [
   { value: 6, label: '6:00 AM' },
 ];
 
-export default function SettingsPage() {
+interface ChallengeHistoryItem {
+  id: string;
+  name: string;
+  start_date: string;
+  length_days: number;
+  created_at: string;
+}
+
+function SettingsContent() {
   const router = useRouter();
+  const searchParams = useSearchParams();
   const supabase = createClient();
+
+  const isPasswordResetFlow = searchParams.get('reset') === '1';
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -53,18 +64,33 @@ export default function SettingsPage() {
   const [timezone, setTimezone] = useState('UTC');
   const [rolloverHour, setRolloverHour] = useState<number>(4);
 
-  const [challengeInfo, setChallengeInfo] = useState<{
-    id: string;
-    name: string;
-    start_date: string;
-    length_days: number;
-  } | null>(null);
+  const [challenges, setChallenges] = useState<ChallengeHistoryItem[]>([]);
+  const activeChallenge = challenges[0] ?? null;
+  const pastChallenges = challenges.slice(1);
 
   const [notifStatus, setNotifStatus] = useState<'granted' | 'denied' | 'default' | 'unsupported'>('default');
   const [enablingPush, setEnablingPush] = useState(false);
-  const [confirmReset, setConfirmReset] = useState(false);
 
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  // Challenge lifecycle confirmations
+  const [confirmRestart, setConfirmRestart] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [confirmDeleteChallenge, setConfirmDeleteChallenge] = useState(false);
+  const [deletingChallenge, setDeletingChallenge] = useState(false);
+  const [confirmNewChallenge, setConfirmNewChallenge] = useState(false);
+
+  // Password change state
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [updatingPassword, setUpdatingPassword] = useState(false);
+
+  // Account deletion state
+  const [showDeleteAccount, setShowDeleteAccount] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingAccount, setDeletingAccount] = useState(false);
+
+  const [statusMessage, setStatusMessage] = useState<string | null>(
+    isPasswordResetFlow ? 'Enter a new password below to finish resetting your account.' : null
+  );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const loadSettings = useCallback(async () => {
@@ -84,7 +110,7 @@ export default function SettingsPage() {
           ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
           : 'UTC';
 
-      const [profileRes, challengeRes] = await Promise.all([
+      const [profileRes, challengesRes] = await Promise.all([
         supabase
           .from('profiles')
           .select('display_name, username, timezone, day_rollover_hour')
@@ -92,10 +118,10 @@ export default function SettingsPage() {
           .maybeSingle(),
         supabase
           .from('challenges')
-          .select('id, name, start_date, length_days')
+          .select('id, name, start_date, length_days, created_at')
           .eq('owner_id', user.id)
           .order('created_at', { ascending: false })
-          .limit(1),
+          .limit(15),
       ]);
 
       if (profileRes.data) {
@@ -112,9 +138,7 @@ export default function SettingsPage() {
         setTimezone(detectedTz);
       }
 
-      if (challengeRes.data && challengeRes.data.length > 0) {
-        setChallengeInfo(challengeRes.data[0]);
-      }
+      setChallenges((challengesRes.data || []) as ChallengeHistoryItem[]);
 
       if (typeof window !== 'undefined' && 'Notification' in window) {
         setNotifStatus(Notification.permission);
@@ -166,7 +190,7 @@ export default function SettingsPage() {
 
       if (error) throw error;
 
-      invalidateAllDataCaches();
+      clearAllAppCaches();
       setStatusMessage('Preferences saved.');
       setTimeout(() => setStatusMessage(null), 3000);
     } catch (err: unknown) {
@@ -174,6 +198,119 @@ export default function SettingsPage() {
       setErrorMessage(msg);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRestartFromDayOne = async () => {
+    if (!activeChallenge || !userId) return;
+    setRestarting(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    try {
+      const todayAppDate = getCurrentAppDate(new Date(), rolloverHour, timezone);
+
+      // 1. Collect task IDs belonging to the active challenge
+      const { data: taskRows, error: tasksErr } = await supabase
+        .from('tasks')
+        .select('id')
+        .eq('challenge_id', activeChallenge.id);
+
+      if (tasksErr) throw tasksErr;
+      const taskIds = (taskRows || []).map((t) => t.id as string);
+
+      // 2. Delete task checks for this challenge so Day 1 begins cleanly
+      if (taskIds.length > 0) {
+        const { error: checksErr } = await supabase
+          .from('task_checks')
+          .delete()
+          .eq('user_id', userId)
+          .in('task_id', taskIds);
+
+        if (checksErr) throw checksErr;
+      }
+
+      // 3. Reset challenge start date to today
+      const { error: updateErr } = await supabase
+        .from('challenges')
+        .update({
+          start_date: todayAppDate,
+          locked_at: new Date().toISOString(),
+        })
+        .eq('id', activeChallenge.id)
+        .eq('owner_id', userId);
+
+      if (updateErr) throw updateErr;
+
+      clearAllAppCaches();
+      setConfirmRestart(false);
+      setStatusMessage('Challenge reset! Back at Day 1.');
+      await loadSettings();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not reset challenge.';
+      setErrorMessage(msg);
+    } finally {
+      setRestarting(false);
+    }
+  };
+
+  const handleDeleteCurrentChallenge = async () => {
+    if (!activeChallenge || !userId) return;
+    setDeletingChallenge(true);
+    setErrorMessage(null);
+
+    try {
+      const { error } = await supabase
+        .from('challenges')
+        .delete()
+        .eq('id', activeChallenge.id)
+        .eq('owner_id', userId);
+
+      if (error) throw error;
+
+      clearAllAppCaches();
+      setConfirmDeleteChallenge(false);
+      if (pastChallenges.length === 0) {
+        router.replace('/new');
+        return;
+      }
+      setStatusMessage('Challenge deleted.');
+      await loadSettings();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not delete challenge.';
+      setErrorMessage(msg);
+    } finally {
+      setDeletingChallenge(false);
+    }
+  };
+
+  const handleUpdatePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    if (newPassword.length < 8) {
+      setErrorMessage('New password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setErrorMessage('Passwords do not match.');
+      return;
+    }
+
+    setUpdatingPassword(true);
+    try {
+      const { error } = await supabase.auth.updateUser({ password: newPassword });
+      if (error) throw error;
+
+      setNewPassword('');
+      setConfirmPassword('');
+      setStatusMessage('Password updated successfully.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not update password.';
+      setErrorMessage(msg);
+    } finally {
+      setUpdatingPassword(false);
     }
   };
 
@@ -215,6 +352,34 @@ export default function SettingsPage() {
     }
   };
 
+  const handleDeleteAccount = async () => {
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      setErrorMessage('Type DELETE to confirm account deletion.');
+      return;
+    }
+
+    setDeletingAccount(true);
+    setErrorMessage(null);
+
+    try {
+      const res = await fetch('/api/account/delete', { method: 'POST' });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || 'Could not delete account.');
+      }
+
+      clearAllAppCaches();
+      await supabase.auth.signOut();
+      router.replace('/login');
+      router.refresh();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not delete account.';
+      setErrorMessage(msg);
+      setDeletingAccount(false);
+    }
+  };
+
   const handleSignOut = async () => {
     clearAllAppCaches();
     await supabase.auth.signOut();
@@ -229,6 +394,8 @@ export default function SettingsPage() {
       </div>
     );
   }
+
+  const todayAppDate = getCurrentAppDate(new Date(), rolloverHour, timezone);
 
   return (
     <div className="flex-1 flex flex-col justify-between min-h-screen bg-frost max-w-mobile mx-auto w-full px-4 sm:px-5 pt-6 pb-10">
@@ -367,6 +534,169 @@ export default function SettingsPage() {
           </button>
         </form>
 
+        {/* Challenge Lifecycle Card */}
+        <div className="mt-4 bg-white rounded-2xl border border-card-border p-4 shadow-2xs space-y-3">
+          <h2 className="font-heading font-bold text-base text-ink">
+            Active Challenge
+          </h2>
+
+          {activeChallenge ? (
+            <p className="text-xs text-ink-muted">
+              <span className="font-semibold text-ink">{activeChallenge.name}</span> ·{' '}
+              {activeChallenge.length_days} days (started {activeChallenge.start_date})
+            </p>
+          ) : (
+            <p className="text-xs text-ink-muted">No active challenge found.</p>
+          )}
+
+          {/* Reset Current Challenge to Day 1 */}
+          {activeChallenge && (
+            !confirmRestart ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmRestart(true);
+                  setConfirmDeleteChallenge(false);
+                  setConfirmNewChallenge(false);
+                }}
+                className="w-full h-[46px] rounded-[12px] border border-[#CBD5E1] bg-white hover:bg-slate-50 text-ink font-semibold text-sm transition-colors min-h-touch"
+              >
+                Reset streak &amp; restart from Day 1
+              </button>
+            ) : (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5">
+                <p className="text-xs text-amber-900 leading-snug">
+                  This clears all checks for <strong>{activeChallenge.name}</strong> and resets Day 1 to today ({todayAppDate}). Your task list &amp; reminders stay intact.
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleRestartFromDayOne}
+                    disabled={restarting}
+                    className="flex-1 h-[44px] rounded-[10px] bg-ink text-white font-semibold text-xs min-h-touch disabled:opacity-50"
+                  >
+                    {restarting ? 'Resetting...' : 'Confirm reset to Day 1'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRestart(false)}
+                    className="h-[44px] px-3 rounded-[10px] border border-amber-300 text-xs font-semibold text-amber-900 min-h-touch"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )
+          )}
+
+          {/* Start Fresh Challenge */}
+          {!confirmNewChallenge ? (
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmNewChallenge(true);
+                setConfirmRestart(false);
+                setConfirmDeleteChallenge(false);
+              }}
+              className="w-full h-[46px] rounded-[12px] border border-[#CBD5E1] bg-white hover:bg-slate-50 text-ink font-semibold text-sm transition-colors min-h-touch"
+            >
+              Start a new challenge
+            </button>
+          ) : (
+            <div className="p-3 rounded-xl bg-accent-tint border border-accent/20 space-y-2.5">
+              <p className="text-xs text-ink leading-snug">
+                Start a brand-new challenge with a fresh set of tasks. Your previous challenges stay in your archive below.
+              </p>
+              <div className="flex items-center gap-2">
+                <Link
+                  href="/new"
+                  className="flex-1 h-[44px] rounded-[10px] bg-accent text-white font-semibold text-xs flex items-center justify-center min-h-touch"
+                >
+                  Continue to New Challenge
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setConfirmNewChallenge(false)}
+                  className="h-[44px] px-3 rounded-[10px] border border-accent/30 text-xs font-semibold text-accent min-h-touch"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Delete Active Challenge */}
+          {activeChallenge && (
+            !confirmDeleteChallenge ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDeleteChallenge(true);
+                  setConfirmRestart(false);
+                  setConfirmNewChallenge(false);
+                }}
+                className="w-full h-[44px] rounded-[12px] text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors min-h-touch"
+              >
+                Delete current challenge
+              </button>
+            ) : (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 space-y-2.5">
+                <p className="text-xs text-red-800 leading-snug">
+                  Permanently delete <strong>{activeChallenge.name}</strong> and all of its daily checks?
+                </p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDeleteCurrentChallenge}
+                    disabled={deletingChallenge}
+                    className="flex-1 h-[44px] rounded-[10px] bg-red-600 text-white font-semibold text-xs min-h-touch disabled:opacity-50"
+                  >
+                    {deletingChallenge ? 'Deleting...' : 'Delete permanently'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteChallenge(false)}
+                    className="h-[44px] px-3 rounded-[10px] border border-red-300 text-xs font-semibold text-red-800 min-h-touch"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )
+          )}
+        </div>
+
+        {/* Past Challenges Archive */}
+        {pastChallenges.length > 0 && (
+          <div className="mt-4 bg-white rounded-2xl border border-card-border p-4 shadow-2xs space-y-2.5">
+            <h2 className="font-heading font-bold text-base text-ink">
+              Past Challenges
+            </h2>
+            <div className="divide-y divide-[#F1F5F9]">
+              {pastChallenges.map((ch) => {
+                const status = getChallengeLifecycleStatus(
+                  ch.start_date,
+                  todayAppDate,
+                  ch.length_days
+                );
+                return (
+                  <div key={ch.id} className="py-2.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-ink truncate">{ch.name}</p>
+                      <p className="text-xs text-ink-muted">
+                        {ch.length_days} days · Started {ch.start_date}
+                      </p>
+                    </div>
+                    <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-ink-muted shrink-0">
+                      {status.isCompleted ? 'Completed' : 'Archived'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Notifications Card */}
         <div className="mt-4 bg-white rounded-2xl border border-card-border p-4 shadow-2xs space-y-3">
           <div className="flex items-center justify-between">
@@ -410,45 +740,98 @@ export default function SettingsPage() {
           </button>
         </div>
 
-        {/* Challenge Lifecycle Card */}
-        <div className="mt-4 bg-white rounded-2xl border border-card-border p-4 shadow-2xs space-y-3">
+        {/* Password Update Card */}
+        <form
+          onSubmit={handleUpdatePassword}
+          className="mt-4 bg-white rounded-2xl border border-card-border p-4 shadow-2xs space-y-3"
+        >
           <h2 className="font-heading font-bold text-base text-ink">
-            Active Challenge
+            Password &amp; Security
           </h2>
+          <div>
+            <label
+              htmlFor="new-password"
+              className="block text-xs font-semibold text-ink-muted mb-1"
+            >
+              New password
+            </label>
+            <input
+              id="new-password"
+              type="password"
+              autoComplete="new-password"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="At least 8 characters"
+              minLength={8}
+              className="w-full h-[46px] px-3.5 rounded-[12px] bg-frost border border-[#CBD5E1] text-sm text-ink focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="confirm-password"
+              className="block text-xs font-semibold text-ink-muted mb-1"
+            >
+              Confirm new password
+            </label>
+            <input
+              id="confirm-password"
+              type="password"
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              placeholder="Repeat password"
+              minLength={8}
+              className="w-full h-[46px] px-3.5 rounded-[12px] bg-frost border border-[#CBD5E1] text-sm text-ink focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={updatingPassword || !newPassword || !confirmPassword}
+            className="w-full h-[46px] rounded-[12px] bg-ink text-white font-semibold text-sm hover:bg-slate-800 disabled:opacity-50 min-h-touch"
+          >
+            {updatingPassword ? 'Updating...' : 'Update password'}
+          </button>
+        </form>
 
-          {challengeInfo ? (
-            <p className="text-xs text-ink-muted">
-              <span className="font-semibold text-ink">{challengeInfo.name}</span> ·{' '}
-              {challengeInfo.length_days} days (started {challengeInfo.start_date})
-            </p>
-          ) : (
-            <p className="text-xs text-ink-muted">No active challenge found.</p>
-          )}
-
-          {!confirmReset ? (
+        {/* Danger Zone: Delete Account */}
+        <div className="mt-4 bg-white rounded-2xl border border-card-border p-4 shadow-2xs space-y-3">
+          {!showDeleteAccount ? (
             <button
               type="button"
-              onClick={() => setConfirmReset(true)}
-              className="w-full h-[46px] rounded-[12px] border border-[#CBD5E1] bg-white hover:bg-slate-50 text-ink font-semibold text-sm transition-colors min-h-touch"
+              onClick={() => setShowDeleteAccount(true)}
+              className="w-full h-[44px] rounded-[12px] text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors min-h-touch"
             >
-              Start a new / fresh challenge
+              Delete account
             </button>
           ) : (
-            <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5">
-              <p className="text-xs text-amber-900 leading-snug">
-                Starting a new challenge switches Today &amp; Progress to your new daily task list. Past records remain saved.
+            <div className="space-y-2.5">
+              <p className="text-xs text-red-700 leading-snug">
+                This permanently removes your account, challenges, checks, and squad memberships. Type <strong>DELETE</strong> to confirm:
               </p>
+              <input
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => setDeleteConfirmText(e.target.value)}
+                placeholder="Type DELETE"
+                aria-label="Type DELETE to confirm account deletion"
+                className="w-full h-[44px] px-3 rounded-[10px] bg-red-50 border border-red-200 text-sm text-ink outline-none focus:border-red-500"
+              />
               <div className="flex items-center gap-2">
-                <Link
-                  href="/new"
-                  className="flex-1 h-[44px] rounded-[10px] bg-accent text-white font-semibold text-xs flex items-center justify-center min-h-touch"
-                >
-                  Continue to New Challenge
-                </Link>
                 <button
                   type="button"
-                  onClick={() => setConfirmReset(false)}
-                  className="h-[44px] px-3 rounded-[10px] border border-amber-300 text-xs font-semibold text-amber-900 min-h-touch"
+                  onClick={handleDeleteAccount}
+                  disabled={deletingAccount}
+                  className="flex-1 h-[44px] rounded-[10px] bg-red-600 text-white font-semibold text-xs min-h-touch disabled:opacity-50"
+                >
+                  {deletingAccount ? 'Deleting...' : 'Confirm delete account'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowDeleteAccount(false);
+                    setDeleteConfirmText('');
+                  }}
+                  className="h-[44px] px-3 rounded-[10px] border border-card-border text-xs font-semibold text-ink-muted min-h-touch"
                 >
                   Cancel
                 </button>
@@ -469,5 +852,19 @@ export default function SettingsPage() {
         </button>
       </div>
     </div>
+  );
+}
+
+export default function SettingsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex-1 flex items-center justify-center min-h-screen bg-frost">
+          <div className="w-8 h-8 rounded-full border-2 border-accent border-t-transparent animate-spin" />
+        </div>
+      }
+    >
+      <SettingsContent />
+    </Suspense>
   );
 }

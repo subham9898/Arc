@@ -21,7 +21,24 @@ export async function POST(request: Request) {
       date?: string;
     };
 
-    if (!body.taskId || body.action !== 'mark_done') {
+    if (!body.taskId) {
+      return NextResponse.json({ error: 'Missing taskId' }, { status: 400 });
+    }
+
+    if (body.action === 'snooze') {
+      const snoozedUntil = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      const { error } = await supabase
+        .from('tasks')
+        .update({ snoozed_until: snoozedUntil })
+        .eq('id', body.taskId);
+
+      if (error) {
+        return NextResponse.json({ error: error.message }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true, snoozedUntil });
+    }
+
+    if (body.action !== 'mark_done') {
       return NextResponse.json({ ok: true });
     }
 
@@ -53,6 +70,13 @@ export async function POST(request: Request) {
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
+
+    // Clear any pending snooze cleanly (non-fatal if column migration hasn't run yet)
+    await supabase
+      .from('tasks')
+      .update({ snoozed_until: null })
+      .eq('id', body.taskId)
+      .then(() => {}, () => {});
 
     return NextResponse.json({ ok: true, date: effectiveDate });
   } catch (err: unknown) {

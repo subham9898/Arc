@@ -81,6 +81,26 @@ export default function NewChallengePage() {
     checkAuth();
   }, [router, supabase]);
 
+  const formatLocalYmd = (d: Date): string => {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  const todayYmd = formatLocalYmd(new Date());
+  const tomorrowDateObj = new Date();
+  tomorrowDateObj.setDate(tomorrowDateObj.getDate() + 1);
+  const tomorrowYmd = formatLocalYmd(tomorrowDateObj);
+  const selectedStartYmd = formatLocalYmd(startDate);
+
+  const handleSelectStartYmd = (ymd: string) => {
+    if (!ymd) return;
+    const [y, m, d] = ymd.split('-').map(Number);
+    if (!y || !m || !d) return;
+    setStartDate(new Date(y, m - 1, d, 12, 0, 0));
+  };
+
   // Formatted start and end dates
   const startFormatted = new Intl.DateTimeFormat('en-GB', {
     weekday: 'short',
@@ -415,6 +435,48 @@ export default function NewChallengePage() {
                 <span className="text-sm font-medium text-ink-muted">days total</span>
               </div>
             )}
+
+            {/* Start Date Selector */}
+            <div className="mt-4">
+              <label
+                htmlFor="start-date-input"
+                className="block text-xs font-semibold text-ink-muted mb-2"
+              >
+                Start date
+              </label>
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => handleSelectStartYmd(todayYmd)}
+                  className={`h-[44px] px-3.5 rounded-[12px] text-xs font-semibold transition-all min-h-touch ${
+                    selectedStartYmd === todayYmd
+                      ? 'bg-ink text-white'
+                      : 'bg-white border border-[#CBD5E1] text-ink hover:bg-slate-50'
+                  }`}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectStartYmd(tomorrowYmd)}
+                  className={`h-[44px] px-3.5 rounded-[12px] text-xs font-semibold transition-all min-h-touch ${
+                    selectedStartYmd === tomorrowYmd
+                      ? 'bg-ink text-white'
+                      : 'bg-white border border-[#CBD5E1] text-ink hover:bg-slate-50'
+                  }`}
+                >
+                  Tomorrow
+                </button>
+                <input
+                  id="start-date-input"
+                  type="date"
+                  min={todayYmd}
+                  value={selectedStartYmd}
+                  onChange={(e) => handleSelectStartYmd(e.target.value)}
+                  className="flex-1 min-w-[140px] h-[44px] px-3 rounded-[12px] bg-white border border-[#CBD5E1] text-xs font-semibold text-ink outline-none focus:border-accent"
+                />
+              </div>
+            </div>
 
             {/* Starts / Ends Line */}
             <p className="mt-3 text-[14px] text-ink-muted">

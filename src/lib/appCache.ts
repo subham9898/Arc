@@ -46,6 +46,7 @@ export interface SquadInfoCache {
   id: string;
   name: string;
   invite_code: string;
+  owner_id?: string;
 }
 
 export interface SquadMemberCache {
@@ -63,6 +64,7 @@ export interface SquadMemberCache {
 export interface SquadCachePayload {
   userId: string;
   squad: SquadInfoCache | null;
+  allSquads?: SquadInfoCache[];
   members: SquadMemberCache[];
   timezone: string;
   rolloverHour: number;
@@ -73,7 +75,9 @@ export interface ProgressCachePayload {
   userId: string;
   challenge: CachedChallengeData;
   tasksCount: number;
+  tasksList?: Array<{ id: string; label: string }>;
   dailyChecks: Record<string, number>;
+  checkedTaskIdsByDate?: Record<string, string[]>;
   timezone: string;
   rolloverHour: number;
   fetchedAt: number;
@@ -274,6 +278,7 @@ export function updateTodayChecksInCache(
     setProgressCache({
       ...existingProgress,
       dailyChecks: counts,
+      checkedTaskIdsByDate: serializable,
     });
   }
 

@@ -44,7 +44,10 @@ export default function ProgressPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [challenge, setChallenge] = useState<ChallengeData | null>(null);
   const [tasksCount, setTasksCount] = useState<number>(0);
+  const [tasksList, setTasksList] = useState<Array<{ id: string; label: string }>>([]);
   const [dailyChecks, setDailyChecks] = useState<Record<string, number>>({});
+  const [checkedTaskIdsByDate, setCheckedTaskIdsByDate] = useState<Record<string, string[]>>({});
+  const [selectedDayNumber, setSelectedDayNumber] = useState<number | null>(null);
   const [rolloverHour, setRolloverHour] = useState<number>(4);
   const [timezone, setTimezone] = useState<string>('UTC');
 
@@ -55,7 +58,9 @@ export default function ProgressPage() {
     if (existingCache) {
       setChallenge(existingCache.challenge);
       setTasksCount(existingCache.tasksCount);
+      setTasksList(existingCache.tasksList || []);
       setDailyChecks(existingCache.dailyChecks);
+      setCheckedTaskIdsByDate(existingCache.checkedTaskIdsByDate || {});
       setTimezone(existingCache.timezone);
       setRolloverHour(existingCache.rolloverHour);
       setLoading(false);
@@ -117,40 +122,52 @@ export default function ProgressPage() {
       const activeChallenge = challenges[0];
       setChallenge(activeChallenge);
 
-      // Fetch task count and checks in parallel
-      const [taskCountRes, checksRes] = await Promise.all([
+      // Fetch tasks list and checks in parallel
+      const [tasksRes, checksRes] = await Promise.all([
         supabase
           .from('tasks')
-          .select('*', { count: 'exact', head: true })
-          .eq('challenge_id', activeChallenge.id),
+          .select('id, label, position')
+          .eq('challenge_id', activeChallenge.id)
+          .order('position', { ascending: true }),
         supabase
           .from('task_checks')
-          .select('id, date')
+          .select('id, task_id, date')
           .eq('user_id', user.id)
           .gte('date', activeChallenge.start_date),
       ]);
 
-      if (taskCountRes.error) {
-        console.error('Task count error:', taskCountRes.error.message);
+      if (tasksRes.error) {
+        console.error('Tasks fetch error:', tasksRes.error.message);
       }
       if (checksRes.error) {
         console.error('Checks fetch error:', checksRes.error.message);
       }
 
-      const tCount = taskCountRes.count || 0;
+      const loadedTasks = (tasksRes.data || []).map((t) => ({
+        id: t.id as string,
+        label: t.label as string,
+      }));
+      const tCount = loadedTasks.length;
+      setTasksList(loadedTasks);
       setTasksCount(tCount);
 
       const counts: Record<string, number> = {};
+      const idsByDate: Record<string, string[]> = {};
       (checksRes.data || []).forEach((c) => {
         counts[c.date] = (counts[c.date] || 0) + 1;
+        if (!idsByDate[c.date]) idsByDate[c.date] = [];
+        idsByDate[c.date].push(c.task_id as string);
       });
 
       setDailyChecks(counts);
+      setCheckedTaskIdsByDate(idsByDate);
       setProgressCache({
         userId: user.id,
         challenge: activeChallenge,
         tasksCount: tCount,
+        tasksList: loadedTasks,
         dailyChecks: counts,
+        checkedTaskIdsByDate: idsByDate,
         timezone: tz,
         rolloverHour: rHour,
       });
@@ -405,11 +422,20 @@ export default function ProgressPage() {
           {/* 10-column CSS Grid */}
           <div className="grid grid-cols-10 gap-1 sm:gap-2">
             {heatmapDays.map((day) => {
+              const isSelected = selectedDayNumber === day.dayNumber;
               return (
-                <div
+                <button
                   key={day.dayNumber}
-                  title={`Day ${day.dayNumber}: ${day.status}`}
-                  className={`aspect-square rounded-[6px] sm:rounded-[8px] transition-all flex items-center justify-center ${
+                  type="button"
+                  onClick={() =>
+                    setSelectedDayNumber((prev) =>
+                      prev === day.dayNumber ? null : day.dayNumber
+                    )
+                  }
+                  aria-label={`Day ${day.dayNumber} (${day.dateStr}): ${day.checksCount} of ${day.totalTasks} tasks done`}
+                  aria-pressed={isSelected}
+                  title={`Day ${day.dayNumber}: ${day.checksCount}/${day.totalTasks} done`}
+                  className={`aspect-square rounded-[6px] sm:rounded-[8px] transition-all flex items-center justify-center focus-visible:ring-2 focus-visible:ring-accent ${
                     day.status === 'done'
                       ? 'bg-accent'
                       : day.status === 'partial'
@@ -417,11 +443,69 @@ export default function ProgressPage() {
                       : day.status === 'today'
                       ? 'border-2 border-accent bg-white shadow-2xs'
                       : 'bg-[#EEF2F6]'
-                  }`}
+                  } ${isSelected ? 'ring-2 ring-ink ring-offset-1 scale-105' : ''}`}
                 />
               );
             })}
           </div>
+
+          {/* Selected Day Task Breakdown */}
+          {selectedDayNumber !== null && (() => {
+            const selectedDay = heatmapDays[selectedDayNumber - 1];
+            if (!selectedDay) return null;
+            const checkedSet = new Set(checkedTaskIdsByDate[selectedDay.dateStr] || []);
+
+            return (
+              <div className="mt-4 p-3.5 rounded-xl bg-frost border border-card-border space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="font-heading font-bold text-sm text-ink">
+                      Day {selectedDay.dayNumber} · {selectedDay.dateStr}
+                    </p>
+                    <p className="text-xs text-ink-muted">
+                      {selectedDay.status === 'ahead'
+                        ? 'Upcoming day'
+                        : `${selectedDay.checksCount} of ${selectedDay.totalTasks} tasks completed`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDayNumber(null)}
+                    className="text-xs font-semibold text-accent hover:underline px-2 py-1"
+                  >
+                    Close
+                  </button>
+                </div>
+
+                {tasksList.length > 0 && selectedDay.status !== 'ahead' && (
+                  <ul className="space-y-1.5">
+                    {tasksList.map((t) => {
+                      const done = checkedSet.has(t.id);
+                      return (
+                        <li
+                          key={t.id}
+                          className="flex items-center gap-2 text-xs text-ink"
+                        >
+                          <span
+                            className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
+                              done
+                                ? 'bg-accent text-white'
+                                : 'border border-[#CBD5E1] bg-white text-transparent'
+                            }`}
+                          >
+                            ✓
+                          </span>
+                          <span className={done ? 'font-medium' : 'text-ink-muted'}>
+                            {t.label}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Legend */}
           <div className="mt-4 pt-3 border-t border-card-border/60 flex items-center justify-between text-xs text-ink-muted">

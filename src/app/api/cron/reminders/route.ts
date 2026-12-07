@@ -19,7 +19,6 @@ function getLocalMinutesOfDay(now: Date, timeZone: string): number {
 }
 
 export async function GET(request: Request) {
-  // Verify cron secret when configured (Vercel Cron passes Authorization: Bearer <CRON_SECRET>)
   const cronSecret = process.env.CRON_SECRET;
   if (cronSecret) {
     const authHeader = request.headers.get('authorization');
@@ -38,24 +37,36 @@ export async function GET(request: Request) {
 
   try {
     const now = new Date();
+    let hasSnoozeCol = true;
 
-    // Fetch tasks that have a configured reminder, along with challenge & profile info
-    const { data: tasks, error: tasksError } = await admin
+    // Fetch tasks with either a scheduled reminder OR an active snooze
+    let queryRes = await admin
       .from('tasks')
       .select(
-        'id, label, remind_minutes, remind_style, skip_if_done, follow_up, challenges!inner(id, owner_id, start_date, length_days)'
+        'id, label, remind_minutes, remind_style, skip_if_done, follow_up, snoozed_until, challenges!inner(id, owner_id, start_date, length_days)'
       )
-      .not('remind_minutes', 'is', null);
+      .or('remind_minutes.not.is.null,snoozed_until.not.is.null');
 
-    if (tasksError) {
-      throw tasksError;
+    // Graceful fallback if snoozed_until migration has not been applied yet
+    if (queryRes.error && queryRes.error.message.includes('snoozed_until')) {
+      hasSnoozeCol = false;
+      queryRes = (await admin
+        .from('tasks')
+        .select(
+          'id, label, remind_minutes, remind_style, skip_if_done, follow_up, challenges!inner(id, owner_id, start_date, length_days)'
+        )
+        .not('remind_minutes', 'is', null)) as typeof queryRes;
     }
 
+    if (queryRes.error) {
+      throw queryRes.error;
+    }
+
+    const tasks = queryRes.data;
     if (!tasks || tasks.length === 0) {
       return NextResponse.json({ ok: true, processed: 0, sent: 0 });
     }
 
-    // Collect distinct owner IDs and fetch their profiles
     const ownerIds = Array.from(
       new Set(
         tasks.map((t) => {
@@ -90,37 +101,46 @@ export async function GET(request: Request) {
 
       const ownerAppDate = getCurrentAppDate(now, profile.rolloverHour, profile.timezone);
 
-      // Only send reminders while the challenge is active
       if (ownerAppDate < ch.start_date) continue;
       const [sY, sM, sD] = (ch.start_date as string).split('-').map(Number);
       const endDateObj = new Date(Date.UTC(sY, sM - 1, sD + ch.length_days - 1));
       const endDateStr = endDateObj.toISOString().split('T')[0];
       if (ownerAppDate > endDateStr) continue;
 
-      const localMins = getLocalMinutesOfDay(now, profile.timezone);
-      const remindMins = task.remind_minutes as number;
+      const snoozedUntilRaw = hasSnoozeCol
+        ? (task as { snoozed_until?: string | null }).snoozed_until
+        : null;
+      const isSnoozeDue =
+        Boolean(snoozedUntilRaw) && new Date(snoozedUntilRaw!).getTime() <= now.getTime();
 
-      // Primary 5-minute window
-      const isPrimaryDue = localMins >= remindMins && localMins < remindMins + 5;
-      // Single follow-up 30 minutes later
+      const localMins = getLocalMinutesOfDay(now, profile.timezone);
+      const remindMins = task.remind_minutes as number | null;
+
+      const isPrimaryDue =
+        remindMins !== null && localMins >= remindMins && localMins < remindMins + 5;
       const isFollowUpDue =
+        remindMins !== null &&
         Boolean(task.follow_up) &&
         localMins >= remindMins + 30 &&
         localMins < remindMins + 35;
-      // Alarm style: repeat every 5 minutes for 30 minutes until checked
       const isAlarmRepeatDue =
+        remindMins !== null &&
         task.remind_style === 'alarm' &&
         localMins >= remindMins &&
         localMins <= remindMins + 30;
 
-      if (!isPrimaryDue && !isFollowUpDue && !isAlarmRepeatDue) {
+      if (!isSnoozeDue && !isPrimaryDue && !isFollowUpDue && !isAlarmRepeatDue) {
         continue;
       }
 
       dueCount++;
 
-      // Skip if task is already ticked for owner's app date
-      if (task.skip_if_done || isFollowUpDue || isAlarmRepeatDue) {
+      // Clear due snooze regardless of whether task is checked
+      if (isSnoozeDue && hasSnoozeCol) {
+        await admin.from('tasks').update({ snoozed_until: null }).eq('id', task.id);
+      }
+
+      if (task.skip_if_done || isFollowUpDue || isAlarmRepeatDue || isSnoozeDue) {
         const { data: checkRow } = await admin
           .from('task_checks')
           .select('id')
@@ -133,8 +153,14 @@ export async function GET(request: Request) {
         }
       }
 
+      const title = isSnoozeDue
+        ? 'Arc · Snoozed reminder'
+        : isFollowUpDue
+        ? 'Arc · Follow-up reminder'
+        : 'Arc · Task reminder';
+
       const pushRes = await sendPushToUser(ownerId, {
-        title: isFollowUpDue ? 'Arc · Follow-up reminder' : 'Arc · Task reminder',
+        title,
         body: task.label,
         taskId: task.id,
         date: ownerAppDate,

@@ -18,7 +18,7 @@ function LoginForm() {
   const searchParams = useSearchParams();
   const supabase = createClient();
 
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [mode, setMode] = useState<'login' | 'signup' | 'forgot'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -63,7 +63,35 @@ function LoginForm() {
     setSuccessMessage(null);
 
     const trimmedEmail = email.trim();
-    if (!trimmedEmail || !password) {
+    if (!trimmedEmail) {
+      setErrorMessage('Please enter your email address.');
+      return;
+    }
+
+    if (mode === 'forgot') {
+      setLoading(true);
+      try {
+        const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent('/settings?reset=1')}`;
+        const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+          redirectTo,
+        });
+        if (error) {
+          setErrorMessage(getFriendlyErrorMessage(error.message));
+        } else {
+          setSuccessMessage(
+            'Password reset email sent! Open the link in your inbox to set a new password.'
+          );
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Failed to send reset link.';
+        setErrorMessage(getFriendlyErrorMessage(message));
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
+
+    if (!password) {
       setErrorMessage('Please enter both email and password.');
       return;
     }
@@ -227,25 +255,42 @@ function LoginForm() {
             />
           </div>
 
-          <div>
-            <label
-              htmlFor="password"
-              className="block text-sm font-semibold text-ink mb-1.5"
-            >
-              Password
-            </label>
-            <input
-              id="password"
-              type="password"
-              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 8 characters"
-              required
-              minLength={8}
-              className="w-full h-[52px] px-4 rounded-[14px] bg-white border border-[#CBD5E1] text-base text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none transition-all"
-            />
-          </div>
+          {mode !== 'forgot' && (
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="password"
+                  className="block text-sm font-semibold text-ink"
+                >
+                  Password
+                </label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('forgot');
+                      setErrorMessage(null);
+                      setSuccessMessage(null);
+                    }}
+                    className="text-xs font-semibold text-accent hover:underline"
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
+              <input
+                id="password"
+                type="password"
+                autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="At least 8 characters"
+                required
+                minLength={8}
+                className="w-full h-[52px] px-4 rounded-[14px] bg-white border border-[#CBD5E1] text-base text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none transition-all"
+              />
+            </div>
+          )}
 
           <div className="pt-2 space-y-3">
             {/* Primary Submit Button */}
@@ -276,16 +321,23 @@ function LoginForm() {
                       d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"
                     />
                   </svg>
-                  {mode === 'login' ? 'Logging in...' : 'Creating account...'}
+                  {mode === 'login'
+                    ? 'Logging in...'
+                    : mode === 'forgot'
+                    ? 'Sending link...'
+                    : 'Creating account...'}
                 </span>
               ) : mode === 'login' ? (
                 'Log in'
+              ) : mode === 'forgot' ? (
+                'Send reset link'
               ) : (
                 'Create account'
               )}
             </button>
 
             {/* Google OAuth Button */}
+            {mode !== 'forgot' && (
             <button
               type="button"
               onClick={handleGoogleLogin}
@@ -340,6 +392,7 @@ function LoginForm() {
                 </>
               )}
             </button>
+            )}
           </div>
         </form>
       </div>
@@ -363,7 +416,7 @@ function LoginForm() {
           </p>
         ) : (
           <p className="text-[15px] text-ink-muted">
-            Already have an account?{' '}
+            {mode === 'forgot' ? 'Remembered your password?' : 'Already have an account?'}{' '}
             <button
               type="button"
               onClick={() => {

@@ -182,22 +182,34 @@ self.addEventListener('notificationclick', (event) => {
 
   if (action === 'snooze_10' && data.taskId) {
     event.waitUntil(
-      new Promise((resolve) => {
-        setTimeout(() => {
-          self.registration
-            .showNotification('Arc (Snoozed)', {
-              body: data.body || 'Reminder snoozed 10 minutes ago.',
-              icon: '/icons/icon-192.png',
-              badge: '/icons/icon-192.png',
-              tag: `arc-snooze-${data.taskId}`,
-              data,
-              actions: [
-                { action: 'mark_done', title: 'Mark done' },
-                { action: 'open_app', title: 'Open Arc' },
-              ],
-            })
-            .finally(resolve);
-        }, 10 * 60 * 1000);
+      fetch('/api/reminders/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          action: 'snooze',
+          taskId: data.taskId,
+          date: data.date,
+        }),
+      }).catch(() => {
+        // Offline fallback timer (best effort while SW stays alive)
+        return new Promise((resolve) => {
+          setTimeout(() => {
+            self.registration
+              .showNotification('Arc (Snoozed)', {
+                body: data.body || 'Reminder snoozed 10 minutes ago.',
+                icon: '/icons/icon-192.png',
+                badge: '/icons/icon-192.png',
+                tag: `arc-snooze-${data.taskId}`,
+                data,
+                actions: [
+                  { action: 'mark_done', title: 'Mark done' },
+                  { action: 'open_app', title: 'Open Arc' },
+                ],
+              })
+              .finally(resolve);
+          }, 10 * 60 * 1000);
+        });
       })
     );
     return;
