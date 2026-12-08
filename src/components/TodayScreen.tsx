@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
 import { Logo } from '@/components/Logo';
+import { Avatar } from '@/components/Avatar';
 import { SquadStrip } from '@/components/SquadStrip';
 import { TodaySkeleton } from '@/components/Skeletons';
 import { ErrorMessage } from '@/components/ErrorMessage';
@@ -31,6 +32,7 @@ import {
   setTodayCache,
   isCacheFresh,
   updateTodayChecksInCache,
+  updateTodayTasksOrderInCache,
   clearAllAppCaches,
 } from '@/lib/appCache';
 import { fetchActiveSquadForUser } from '@/lib/squadService';
@@ -70,10 +72,16 @@ export const TodayScreen: React.FC = () => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
+  const [displayName, setDisplayName] = useState<string | null>(null);
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [squadId, setSquadId] = useState<string | null>(null);
   const [challenge, setChallenge] = useState<ChallengeData | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [checksByDate, setChecksByDate] = useState<Record<string, Set<string>>>({});
+
+  const [isReordering, setIsReordering] = useState<boolean>(false);
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [savingOrder, setSavingOrder] = useState<boolean>(false);
   
   const [rolloverHour, setRolloverHour] = useState<number>(4);
   const [userTimezone, setUserTimezone] = useState<string>('UTC');
@@ -127,6 +135,8 @@ export const TodayScreen: React.FC = () => {
       });
       setUserId(swrCached.userId);
       setUserEmail(swrCached.userEmail);
+      setDisplayName(swrCached.displayName || null);
+      setAvatarUrl(swrCached.avatarUrl || null);
       setUserTimezone(swrCached.timezone);
       setRolloverHour(swrCached.rolloverHour);
       setSquadId(swrCached.squadId);
@@ -179,13 +189,15 @@ export const TodayScreen: React.FC = () => {
             console.warn('Squad lookup note:', err);
           });
 
-        // Fetch profile and latest challenge in parallel
-        const [profileRes, challengeRes] = await Promise.all([
-          supabase
-            .from('profiles')
-            .select('timezone, day_rollover_hour')
-            .eq('id', user.id)
-            .maybeSingle(),
+        // Fetch profile and latest challenge in parallel (graceful fallback if avatar_url migration not run yet)
+        const profileQuery = supabase
+          .from('profiles')
+          .select('display_name, username, avatar_url, timezone, day_rollover_hour')
+          .eq('id', user.id)
+          .maybeSingle();
+
+        const [initialProfileRes, challengeRes] = await Promise.all([
+          profileQuery,
           supabase
             .from('challenges')
             .select('id, name, start_date, length_days, grace_days_total')
@@ -194,11 +206,37 @@ export const TodayScreen: React.FC = () => {
             .limit(1),
         ]);
 
+        let profileData: {
+          display_name?: string | null;
+          username?: string | null;
+          avatar_url?: string | null;
+          timezone?: string | null;
+          day_rollover_hour?: number | null;
+        } | null = initialProfileRes.data;
+
+        if (initialProfileRes.error && initialProfileRes.error.message.includes('avatar_url')) {
+          const fallbackRes = await supabase
+            .from('profiles')
+            .select('display_name, username, timezone, day_rollover_hour')
+            .eq('id', user.id)
+            .maybeSingle();
+          profileData = fallbackRes.data;
+        }
+
         const tz =
-          profileRes.data?.timezone ||
+          profileData?.timezone ||
           Intl.DateTimeFormat().resolvedOptions().timeZone ||
           'UTC';
-        const rHour = profileRes.data?.day_rollover_hour ?? 4;
+        const rHour = profileData?.day_rollover_hour ?? 4;
+        const resolvedName =
+          profileData?.display_name ||
+          profileData?.username ||
+          emailLabel.split('@')[0] ||
+          'Member';
+        const resolvedAvatar = profileData?.avatar_url || null;
+
+        setDisplayName(resolvedName);
+        setAvatarUrl(resolvedAvatar);
         setUserTimezone(tz);
         setRolloverHour(rHour);
 
@@ -261,6 +299,8 @@ export const TodayScreen: React.FC = () => {
         setTodayCache({
           userId: user.id,
           userEmail: emailLabel,
+          displayName: resolvedName,
+          avatarUrl: resolvedAvatar,
           timezone: tz,
           rolloverHour: rHour,
           squadId: resolvedSquadId,
@@ -577,6 +617,83 @@ export const TodayScreen: React.FC = () => {
     }
   }, [loading, tasks, activeCheckedSet]);
 
+  // Task reordering handler (drag or Up/Down buttons)
+  const handleMoveTask = async (fromIndex: number, toIndex: number) => {
+    if (
+      !challenge ||
+      fromIndex === toIndex ||
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= tasks.length ||
+      toIndex >= tasks.length
+    ) {
+      return;
+    }
+
+    setActionError(null);
+    const previousTasks = tasks;
+    const reordered = [...tasks];
+    const [moved] = reordered.splice(fromIndex, 1);
+    reordered.splice(toIndex, 0, moved);
+
+    const updatedWithPositions = reordered.map((t, idx) => ({
+      ...t,
+      position: idx,
+    }));
+
+    setTasks(updatedWithPositions);
+    updateTodayTasksOrderInCache(updatedWithPositions);
+
+    if (!navigator.onLine) {
+      setActionError('Reordered locally. Reconnect before saving order permanently.');
+      return;
+    }
+
+    setSavingOrder(true);
+    try {
+      const taskIds = updatedWithPositions.map((t) => t.id);
+      const { error: rpcErr } = await supabase.rpc('reorder_challenge_tasks', {
+        p_challenge_id: challenge.id,
+        p_task_ids: taskIds,
+      });
+
+      if (rpcErr) {
+        // Fallback if new RPC migration has not been run yet
+        const msgLower = rpcErr.message.toLowerCase();
+        if (
+          rpcErr.code === '42883' ||
+          rpcErr.code === 'PGRST202' ||
+          msgLower.includes('could not find the function') ||
+          msgLower.includes('does not exist')
+        ) {
+          for (const item of updatedWithPositions) {
+            const { error: updErr } = await supabase
+              .from('tasks')
+              .update({ position: item.position })
+              .eq('id', item.id);
+            if (updErr) throw updErr;
+          }
+        } else {
+          throw rpcErr;
+        }
+      }
+    } catch (err: unknown) {
+      console.error('Reorder failed:', err);
+      setTasks(previousTasks);
+      updateTodayTasksOrderInCache(previousTasks);
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('locked')) {
+        setActionError(
+          'Database trigger still blocks reordering. Run supabase/migrations/20261208000000_profile_avatars_and_task_reorder.sql in Supabase SQL Editor.'
+        );
+      } else {
+        setActionError('Could not save task order. Please try again.');
+      }
+    } finally {
+      setSavingOrder(false);
+    }
+  };
+
   const handleSignOut = async () => {
     clearAllAppCaches();
     await supabase.auth.signOut();
@@ -618,27 +735,25 @@ export const TodayScreen: React.FC = () => {
         <div className="flex items-center gap-2">
           <Link
             href="/settings"
-            aria-label="Settings"
-            title={userEmail || 'Settings'}
-            className="w-11 h-11 rounded-xl border border-card-border bg-white hover:bg-slate-50 text-ink-muted hover:text-ink flex items-center justify-center transition-colors shadow-2xs focus-visible:ring-2 focus-visible:ring-accent"
+            aria-label="Profile and Settings"
+            title={displayName || userEmail || 'Settings'}
+            className="h-11 pl-1.5 pr-3 rounded-full border border-[#E2E8F0] bg-white hover:bg-slate-50 text-ink flex items-center gap-2 transition-all shadow-2xs focus-visible:ring-2 focus-visible:ring-accent"
           >
-            <svg
-              className="w-5 h-5 stroke-current"
-              viewBox="0 0 24 24"
-              fill="none"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
+            <Avatar
+              avatarUrl={avatarUrl}
+              name={displayName || userEmail || 'You'}
+              seed={userId || userEmail || 'you'}
+              size="xs"
+            />
+            <span className="text-xs font-semibold text-ink max-w-[76px] truncate">
+              {displayName || 'Profile'}
+            </span>
           </Link>
           <button
             type="button"
             onClick={handleSignOut}
             aria-label="Sign out of Arc"
-            className="text-xs font-semibold text-ink-muted hover:text-ink px-3 py-2 rounded-xl border border-card-border bg-white hover:bg-slate-50 transition-colors min-h-touch flex items-center shadow-2xs focus-visible:ring-2 focus-visible:ring-accent"
+            className="text-xs font-semibold text-ink-muted hover:text-ink px-3 py-2 rounded-full border border-[#E2E8F0] bg-white hover:bg-slate-50 transition-colors min-h-touch flex items-center shadow-2xs focus-visible:ring-2 focus-visible:ring-accent"
           >
             Sign out
           </button>
@@ -688,24 +803,40 @@ export const TodayScreen: React.FC = () => {
         </div>
 
         {/* Progress Bar */}
-        <div className="mt-3 w-full bg-[#DDE4EC] h-1.5 rounded-full overflow-hidden">
+        <div className="mt-3 w-full bg-[#E3E9F2] h-2 rounded-full overflow-hidden">
           <div
-            className="bg-accent h-full rounded-full transition-all duration-300 ease-out"
+            className="bg-gradient-to-r from-[#2358D8] to-[#4B7FF7] h-full rounded-full transition-all duration-300 ease-out"
             style={{ width: `${progressPercent}%` }}
           />
         </div>
 
-        {/* Status Line */}
-        <div className="mt-2.5 flex items-center justify-between text-xs sm:text-sm text-ink-muted">
-          <span>
+        {/* Status Line + Reorder Toggle */}
+        <div className="mt-2.5 flex items-center justify-between gap-2 text-xs sm:text-sm text-ink-muted">
+          <span className="min-w-0">
             {doneCount} of {totalCount} done
             {nextReminderText ? ` · Next reminder ${nextReminderText}` : ''}
           </span>
-          {viewDateMode === 'yesterday' && (
-            <span className="text-xs font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full">
-              Backfilling yesterday
-            </span>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            {viewDateMode === 'yesterday' && (
+              <span className="text-xs font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full">
+                Backfilling yesterday
+              </span>
+            )}
+            {tasks.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setIsReordering((prev) => !prev)}
+                aria-pressed={isReordering}
+                className={`px-3 py-1 rounded-full text-xs font-semibold transition-all min-h-[34px] flex items-center gap-1 ${
+                  isReordering
+                    ? 'bg-ink text-white shadow-xs'
+                    : 'bg-white border border-[#E2E8F0] text-ink-muted hover:text-ink shadow-2xs'
+                }`}
+              >
+                {isReordering ? (savingOrder ? 'Saving...' : 'Done ordering') : 'Reorder'}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Backfill Selector */}
@@ -907,9 +1038,95 @@ export const TodayScreen: React.FC = () => {
         )}
 
         {/* Task Rows List */}
+        {isReordering && (
+          <div className="mt-4 px-3.5 py-2.5 rounded-2xl bg-accent-tint/80 border border-accent/20 text-xs font-medium text-accent flex items-center justify-between gap-2">
+            <span>Drag rows or use the arrows to arrange your day.</span>
+            {savingOrder && <span className="font-semibold">Saving...</span>}
+          </div>
+        )}
+
         <div className="mt-4 space-y-2.5">
-          {tasks.map((task) => {
+          {tasks.map((task, idx) => {
             const isChecked = activeCheckedSet.has(task.id);
+
+            if (isReordering) {
+              return (
+                <div
+                  key={task.id}
+                  draggable
+                  onDragStart={() => setDragIndex(idx)}
+                  onDragOver={(e) => e.preventDefault()}
+                  onDrop={() => {
+                    if (dragIndex !== null && dragIndex !== idx) {
+                      handleMoveTask(dragIndex, idx);
+                    }
+                    setDragIndex(null);
+                  }}
+                  onDragEnd={() => setDragIndex(null)}
+                  className={`bg-white rounded-[20px] border border-[#E2E8F0] px-3.5 py-3 flex items-center justify-between gap-2 min-h-[60px] shadow-[0_4px_18px_-6px_rgba(15,27,45,0.06)] transition-all ${
+                    dragIndex === idx ? 'opacity-60 scale-[0.99] border-accent' : ''
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <span
+                      aria-hidden="true"
+                      className="text-ink-muted cursor-grab active:cursor-grabbing px-1 select-none"
+                    >
+                      <svg className="w-4 h-4 fill-current" viewBox="0 0 16 16">
+                        <circle cx="5" cy="4" r="1.3" />
+                        <circle cx="11" cy="4" r="1.3" />
+                        <circle cx="5" cy="8" r="1.3" />
+                        <circle cx="11" cy="8" r="1.3" />
+                        <circle cx="5" cy="12" r="1.3" />
+                        <circle cx="11" cy="12" r="1.3" />
+                      </svg>
+                    </span>
+                    <span className="text-sm sm:text-base font-medium text-ink break-words">
+                      {task.label}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      disabled={idx === 0 || savingOrder}
+                      onClick={() => handleMoveTask(idx, idx - 1)}
+                      aria-label={`Move ${task.label} up`}
+                      className="w-10 h-11 rounded-xl border border-[#E2E8F0] bg-frost hover:bg-slate-200/70 text-ink flex items-center justify-center disabled:opacity-30 transition-colors"
+                    >
+                      <svg
+                        className="w-4 h-4 stroke-current"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <polyline points="18 15 12 9 6 15" />
+                      </svg>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === tasks.length - 1 || savingOrder}
+                      onClick={() => handleMoveTask(idx, idx + 1)}
+                      aria-label={`Move ${task.label} down`}
+                      className="w-10 h-11 rounded-xl border border-[#E2E8F0] bg-frost hover:bg-slate-200/70 text-ink flex items-center justify-center disabled:opacity-30 transition-colors"
+                    >
+                      <svg
+                        className="w-4 h-4 stroke-current"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        strokeWidth="2.4"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <polyline points="6 9 12 15 18 9" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              );
+            }
 
             return (
               <div
@@ -924,8 +1141,8 @@ export const TodayScreen: React.FC = () => {
                     handleToggleTask(task.id);
                   }
                 }}
-                className={`bg-white rounded-2xl border border-card-border p-4 flex items-center justify-between min-h-[58px] transition-all shadow-2xs cursor-pointer select-none active:scale-[0.99] hover:border-slate-300 focus-visible:ring-2 focus-visible:ring-accent ${
-                  isChecked ? 'bg-slate-50/70' : ''
+                className={`bg-white rounded-[20px] border border-[#E2E8F0] p-4 flex items-center justify-between min-h-[60px] transition-all shadow-[0_4px_18px_-6px_rgba(15,27,45,0.06)] cursor-pointer select-none active:scale-[0.99] hover:border-slate-300 focus-visible:ring-2 focus-visible:ring-accent ${
+                  isChecked ? 'bg-slate-50/80 border-[#E2E8F0]/70' : ''
                 }`}
               >
                 {/* Circle Checkbox */}

@@ -25,12 +25,12 @@ export const Logo: React.FC<LogoProps> = ({ size = 'md', showText = true }) => {
   };
 
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-2.5">
       <div
-        className={`${boxSizes[size]} bg-accent flex items-center justify-center shadow-sm select-none transition-transform active:scale-95`}
+        className={`${boxSizes[size]} bg-gradient-to-br from-[#2F68F2] to-[#1D47B8] flex items-center justify-center shadow-[0_6px_16px_-4px_rgba(35,88,216,0.45)] ring-1 ring-white/25 select-none transition-transform active:scale-95`}
       >
         <svg
-          className={`${iconSizes[size]} text-white`}
+          className={`${iconSizes[size]} text-white drop-shadow-xs`}
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"

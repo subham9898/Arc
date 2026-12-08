@@ -33,6 +33,8 @@ export interface CachedChallengeData {
 export interface TodayCachePayload {
   userId: string;
   userEmail: string;
+  displayName?: string;
+  avatarUrl?: string | null;
   timezone: string;
   rolloverHour: number;
   squadId: string | null;
@@ -53,11 +55,14 @@ export interface SquadMemberCache {
   user_id: string;
   username: string;
   display_name: string;
+  avatar_url?: string | null;
   is_you: boolean;
   tasks_done_today: number;
   tasks_total_today: number;
   is_today_complete: boolean;
   consistency_percent: number;
+  challenge_day?: number;
+  challenge_length?: number;
   nudged_today: boolean;
 }
 
@@ -304,6 +309,15 @@ export function updateTodayTaskReminderInCache(
   setTodayCache({
     ...existing,
     tasks: updatedTasks,
+  });
+}
+
+export function updateTodayTasksOrderInCache(tasks: CachedTaskItem[]): void {
+  const existing = getTodayCache();
+  if (!existing) return;
+  setTodayCache({
+    ...existing,
+    tasks,
   });
 }
 

@@ -14,20 +14,21 @@ export const BottomNav: React.FC = () => {
   return (
     <nav
       aria-label="Bottom Navigation"
-      className="fixed bottom-0 left-0 right-0 z-50 flex justify-center bg-transparent pointer-events-none"
+      className="fixed bottom-0 left-0 right-0 z-40 flex justify-center bg-transparent pointer-events-none"
     >
-      <div className="w-full max-w-mobile h-nav bg-white border-t border-card-border flex items-center justify-around px-6 pointer-events-auto shadow-[0_-2px_10px_rgba(15,27,45,0.02)]">
+      <div className="w-full max-w-mobile h-nav bg-white/90 backdrop-blur-md border-t border-[#E2E8F0]/80 flex items-center justify-around px-4 pointer-events-auto shadow-[0_-10px_28px_-14px_rgba(15,27,45,0.12)]">
         {/* Today Tab */}
         <Link
           href="/"
-          className={`flex flex-col items-center justify-center min-h-touch min-w-[64px] transition-colors focus-visible:ring-2 focus-visible:ring-accent rounded-xl ${
-            isToday ? 'text-accent' : 'text-ink-muted hover:text-ink'
+          className={`flex flex-col items-center justify-center min-h-touch min-w-[74px] py-1.5 px-3 rounded-2xl transition-all focus-visible:ring-2 focus-visible:ring-accent ${
+            isToday
+              ? 'text-accent bg-accent-tint/65'
+              : 'text-ink-muted hover:text-ink hover:bg-slate-100/60'
           }`}
           aria-current={isToday ? 'page' : undefined}
           aria-label="Today tab"
         >
-          {/* Circular check icon matching design screenshot */}
-          <div className="flex items-center justify-center w-6 h-6 mb-1">
+          <div className="flex items-center justify-center w-6 h-5 mb-0.5">
             <svg
               className={`w-5 h-5 ${isToday ? 'stroke-accent' : 'stroke-ink-muted'}`}
               viewBox="0 0 24 24"
@@ -41,7 +42,7 @@ export const BottomNav: React.FC = () => {
               <polyline points="9 12 11 14 15 10" />
             </svg>
           </div>
-          <span className={`text-[12px] ${isToday ? 'font-semibold' : 'font-medium'}`}>
+          <span className={`text-[11px] ${isToday ? 'font-bold' : 'font-medium'}`}>
             Today
           </span>
         </Link>
@@ -49,13 +50,15 @@ export const BottomNav: React.FC = () => {
         {/* Squad Tab */}
         <Link
           href="/squad"
-          className={`flex flex-col items-center justify-center min-h-touch min-w-[64px] transition-colors focus-visible:ring-2 focus-visible:ring-accent rounded-xl ${
-            isSquad ? 'text-accent' : 'text-ink-muted hover:text-ink'
+          className={`flex flex-col items-center justify-center min-h-touch min-w-[74px] py-1.5 px-3 rounded-2xl transition-all focus-visible:ring-2 focus-visible:ring-accent ${
+            isSquad
+              ? 'text-accent bg-accent-tint/65'
+              : 'text-ink-muted hover:text-ink hover:bg-slate-100/60'
           }`}
           aria-current={isSquad ? 'page' : undefined}
           aria-label="Squad tab"
         >
-          <div className="flex items-center justify-center w-6 h-6 mb-1">
+          <div className="flex items-center justify-center w-6 h-5 mb-0.5">
             <svg
               className={`w-5 h-5 ${isSquad ? 'stroke-accent' : 'stroke-ink-muted'}`}
               viewBox="0 0 24 24"
@@ -71,7 +74,7 @@ export const BottomNav: React.FC = () => {
               <path d="M16 3.13a4 4 0 0 1 0 7.75" />
             </svg>
           </div>
-          <span className={`text-[12px] ${isSquad ? 'font-semibold' : 'font-medium'}`}>
+          <span className={`text-[11px] ${isSquad ? 'font-bold' : 'font-medium'}`}>
             Squad
           </span>
         </Link>
@@ -79,13 +82,15 @@ export const BottomNav: React.FC = () => {
         {/* Progress Tab */}
         <Link
           href="/progress"
-          className={`flex flex-col items-center justify-center min-h-touch min-w-[64px] transition-colors focus-visible:ring-2 focus-visible:ring-accent rounded-xl ${
-            isProgress ? 'text-accent' : 'text-ink-muted hover:text-ink'
+          className={`flex flex-col items-center justify-center min-h-touch min-w-[74px] py-1.5 px-3 rounded-2xl transition-all focus-visible:ring-2 focus-visible:ring-accent ${
+            isProgress
+              ? 'text-accent bg-accent-tint/65'
+              : 'text-ink-muted hover:text-ink hover:bg-slate-100/60'
           }`}
           aria-current={isProgress ? 'page' : undefined}
           aria-label="Progress tab"
         >
-          <div className="flex items-center justify-center w-6 h-6 mb-1">
+          <div className="flex items-center justify-center w-6 h-5 mb-0.5">
             <svg
               className={`w-5 h-5 ${isProgress ? 'stroke-accent' : 'stroke-ink-muted'}`}
               viewBox="0 0 24 24"
@@ -101,7 +106,7 @@ export const BottomNav: React.FC = () => {
               <rect x="3" y="14" width="7" height="7" rx="2" />
             </svg>
           </div>
-          <span className={`text-[12px] ${isProgress ? 'font-semibold' : 'font-medium'}`}>
+          <span className={`text-[11px] ${isProgress ? 'font-bold' : 'font-medium'}`}>
             Progress
           </span>
         </Link>

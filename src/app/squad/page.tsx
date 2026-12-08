@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
 import { Logo } from '@/components/Logo';
+import { Avatar } from '@/components/Avatar';
 import { SquadSkeleton } from '@/components/Skeletons';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { EmptyState } from '@/components/EmptyState';
@@ -46,6 +47,9 @@ export default function SquadPage() {
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [nudgeLoadingId, setNudgeLoadingId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Friend Profile Subwindow state
+  const [selectedMemberIndex, setSelectedMemberIndex] = useState<number | null>(null);
 
   // Create / Rename / Join state
   const [newSquadName, setNewSquadName] = useState('');
@@ -279,6 +283,7 @@ export default function SquadPage() {
   const handleSwitchSquad = async (targetSquadId: string) => {
     if (!squad || squad.id === targetSquadId) return;
     setActionError(null);
+    setSelectedMemberIndex(null);
     try {
       const user = await getCachedAuthUser(supabase);
       if (!user) return;
@@ -339,6 +344,7 @@ export default function SquadPage() {
 
     try {
       await removeSquadMember(supabase, squad.id, targetUserId);
+      setSelectedMemberIndex(null);
       showToast(`Removed ${displayName} from ${squad.name}.`);
       await loadSquadData({ force: true });
     } catch (err: unknown) {
@@ -357,6 +363,7 @@ export default function SquadPage() {
       const user = await getCachedAuthUser(supabase);
       if (!user) return;
       await leaveSquad(supabase, user, squad.id);
+      setSelectedMemberIndex(null);
       setSquad(null);
       setMembers([]);
       showToast('You left the squad.');
@@ -443,6 +450,10 @@ export default function SquadPage() {
   }, [members]);
 
   const isOwner = Boolean(squad && userId && squad.owner_id === userId);
+  const selectedMember =
+    selectedMemberIndex !== null && members[selectedMemberIndex]
+      ? members[selectedMemberIndex]
+      : null;
 
   if (loading) {
     return <SquadSkeleton />;
@@ -460,7 +471,7 @@ export default function SquadPage() {
   }
 
   return (
-    <div className="flex-1 flex flex-col justify-between min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
+    <div className="flex-1 flex flex-col justify-between min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[96px]">
       {/* Header */}
       <header className="px-4 sm:px-5 pt-6 pb-2 flex items-center justify-between">
         <Logo size="sm" showText={true} />
@@ -469,7 +480,7 @@ export default function SquadPage() {
           onClick={() => loadSquadData({ force: true })}
           disabled={refreshing}
           aria-label="Refresh squad progress"
-          className="text-xs font-semibold text-ink-muted hover:text-ink px-3 py-2 rounded-lg border border-card-border bg-white hover:bg-slate-50 transition-colors min-h-touch flex items-center gap-1.5 shadow-2xs disabled:opacity-60"
+          className="text-xs font-semibold text-ink-muted hover:text-ink px-3.5 py-2 rounded-full border border-[#E2E8F0] bg-white hover:bg-slate-50 transition-all min-h-touch flex items-center gap-1.5 shadow-2xs disabled:opacity-60"
         >
           <svg
             className={`w-3.5 h-3.5 stroke-current ${refreshing ? 'animate-spin' : ''}`}
@@ -498,10 +509,10 @@ export default function SquadPage() {
                   key={sq.id}
                   type="button"
                   onClick={() => handleSwitchSquad(sq.id)}
-                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-colors min-h-touch flex items-center ${
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-all min-h-touch flex items-center ${
                     active
-                      ? 'bg-ink text-white'
-                      : 'bg-white border border-card-border text-ink-muted hover:text-ink'
+                      ? 'bg-ink text-white shadow-xs'
+                      : 'bg-white border border-[#E2E8F0] text-ink-muted hover:text-ink'
                   }`}
                 >
                   {sq.name}
@@ -511,8 +522,8 @@ export default function SquadPage() {
           </div>
         )}
 
-        {/* Title + Owner Rename */}
-        <div className="flex items-center justify-between gap-2">
+        {/* Title + Owner Rename (wrapped properly) */}
+        <div className="flex items-start justify-between gap-2">
           {isRenaming && squad ? (
             <form onSubmit={handleRenameSubmit} className="flex-1 flex items-center gap-2">
               <input
@@ -528,7 +539,7 @@ export default function SquadPage() {
               <button
                 type="submit"
                 disabled={savingRename || !renameInput.trim()}
-                className="h-[44px] px-3 rounded-xl bg-accent text-white text-xs font-semibold min-h-touch"
+                className="h-[44px] px-3.5 rounded-xl bg-accent text-white text-xs font-semibold min-h-touch"
               >
                 {savingRename ? 'Saving' : 'Save'}
               </button>
@@ -542,7 +553,7 @@ export default function SquadPage() {
             </form>
           ) : (
             <>
-              <h1 className="font-heading font-bold text-[30px] sm:text-[34px] leading-tight text-ink truncate">
+              <h1 className="font-heading font-bold text-[30px] sm:text-[34px] leading-tight text-ink break-words min-w-0">
                 {squad ? squad.name : 'Squad'}
               </h1>
               {isOwner && squad && (
@@ -562,21 +573,21 @@ export default function SquadPage() {
           )}
         </div>
 
-        {/* Subheadings */}
+        {/* Subheadings (wrapped nicely) */}
         {rankHeadline && (
-          <p className="mt-1 text-sm sm:text-[15px] font-medium text-ink">
+          <p className="mt-1 text-sm sm:text-[15px] font-medium text-ink leading-snug break-words">
             {rankHeadline}
           </p>
         )}
-        <p className="mt-0.5 text-xs text-ink-muted">
-          Ranked by tasks completed, so late joiners compete fairly.
+        <p className="mt-0.5 text-xs text-ink-muted leading-relaxed">
+          Tap any friend to view their brief stats. Ranked by tasks done fairly.
         </p>
 
         {/* Toast / Action Error alerts */}
         {toastMsg && (
           <div
             role="status"
-            className="mt-4 p-3 rounded-[12px] bg-accent-tint border border-accent/20 text-xs font-semibold text-accent flex items-center gap-2 animate-in fade-in"
+            className="mt-4 p-3 rounded-2xl bg-accent-tint border border-accent/20 text-xs font-semibold text-accent flex items-center gap-2 animate-in fade-in"
           >
             <svg
               className="w-4 h-4 stroke-current shrink-0"
@@ -586,14 +597,14 @@ export default function SquadPage() {
             >
               <polyline points="20 6 9 17 4 12" />
             </svg>
-            <span>{toastMsg}</span>
+            <span className="break-words">{toastMsg}</span>
           </div>
         )}
 
         {actionError && (
           <div
             role="alert"
-            className="mt-4 p-3 rounded-[12px] bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-2"
+            className="mt-4 p-3 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-2"
           >
             <span className="break-words">{actionError}</span>
             <button
@@ -609,7 +620,7 @@ export default function SquadPage() {
         {/* Squad Members Card or Empty State */}
         {!squad ? (
           <div className="mt-6 space-y-4">
-            <div className="bg-white rounded-2xl border border-card-border p-4 shadow-2xs">
+            <div className="bg-white rounded-[20px] border border-[#E2E8F0] p-4 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)]">
               <label
                 htmlFor="new-squad-name"
                 className="block font-heading font-bold text-sm text-ink mb-2"
@@ -623,7 +634,7 @@ export default function SquadPage() {
                 onChange={(e) => setNewSquadName(e.target.value)}
                 maxLength={40}
                 placeholder="e.g. Winter Crew"
-                className="w-full h-[44px] px-3.5 rounded-[12px] bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+                className="w-full h-[46px] px-3.5 rounded-xl bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
               />
             </div>
 
@@ -636,7 +647,7 @@ export default function SquadPage() {
 
             <form
               onSubmit={handleJoinByCode}
-              className="bg-white rounded-2xl border border-card-border p-4 shadow-2xs space-y-3"
+              className="bg-white rounded-[20px] border border-[#E2E8F0] p-4 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)] space-y-3"
             >
               <label
                 htmlFor="join-code-empty"
@@ -651,12 +662,12 @@ export default function SquadPage() {
                   value={joinInput}
                   onChange={(e) => setJoinInput(e.target.value)}
                   placeholder="Paste invite code or link"
-                  className="flex-1 min-w-0 h-[44px] px-3.5 rounded-[12px] bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+                  className="flex-1 min-w-0 h-[44px] px-3.5 rounded-xl bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
                 />
                 <button
                   type="submit"
                   disabled={joining || !joinInput.trim()}
-                  className="h-[44px] px-4 rounded-[12px] bg-ink text-white font-semibold text-sm hover:bg-slate-800 disabled:opacity-50 min-h-touch shrink-0"
+                  className="h-[44px] px-4 rounded-xl bg-ink text-white font-semibold text-sm hover:bg-slate-800 disabled:opacity-50 min-h-touch shrink-0"
                 >
                   {joining ? 'Joining...' : 'Join'}
                 </button>
@@ -665,53 +676,61 @@ export default function SquadPage() {
           </div>
         ) : (
           <>
-            <div className="mt-5 bg-white rounded-2xl border border-card-border overflow-hidden shadow-2xs divide-y divide-[#F1F5F9]">
+            <div className="mt-5 bg-white rounded-[20px] border border-[#E2E8F0] overflow-hidden shadow-[0_6px_24px_-8px_rgba(15,27,45,0.07)] divide-y divide-[#F1F5F9]">
               {members.length > 0 ? (
                 members.map((member, idx) => {
                   const rankNumber = idx + 1;
-                  const initial = (
-                    member.is_you ? 'Y' : (member.display_name || 'M')[0]
-                  ).toUpperCase();
 
                   return (
                     <div
                       key={member.user_id}
-                      className={`px-3.5 sm:px-4 py-3.5 flex items-center justify-between min-h-[64px] transition-colors ${
-                        member.is_you ? 'bg-slate-50/50' : ''
+                      className={`px-3.5 sm:px-4 py-3 flex items-center justify-between gap-2 min-h-[68px] transition-colors ${
+                        member.is_you ? 'bg-accent-tint/25' : 'hover:bg-slate-50/70'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 sm:gap-3.5 min-w-0">
-                        <span className="w-4 text-center font-heading font-medium text-ink-muted text-sm shrink-0">
-                          {rankNumber}
+                      {/* Clickable Friend Profile Trigger (wrapped text, zero clipping) */}
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMemberIndex(idx)}
+                        aria-label={`View ${member.is_you ? 'your' : member.display_name} metrics`}
+                        className="flex-1 min-w-0 flex items-center gap-2.5 sm:gap-3 text-left py-1 min-h-touch rounded-xl focus-visible:ring-2 focus-visible:ring-accent"
+                      >
+                        <span className="w-5 text-center font-heading font-bold text-ink-muted text-xs shrink-0">
+                          #{rankNumber}
                         </span>
 
-                        <div className="w-10 h-10 rounded-full bg-accent-tint text-accent font-bold text-sm flex items-center justify-center shrink-0">
-                          {initial}
-                        </div>
+                        <Avatar
+                          avatarUrl={member.avatar_url}
+                          name={member.display_name}
+                          seed={member.user_id}
+                          size="md"
+                          highlight={member.is_today_complete}
+                        />
 
-                        <div className="min-w-0">
-                          <p className="font-heading font-bold text-sm sm:text-base text-ink truncate leading-tight">
-                            {member.is_you ? 'You' : member.display_name}
+                        <div className="min-w-0 flex-1">
+                          <p className="font-heading font-bold text-sm sm:text-[15px] text-ink leading-snug break-words">
+                            {member.is_you ? `${member.display_name} (You)` : member.display_name}
                           </p>
-                          <p className="text-xs text-ink-muted mt-0.5 truncate">
+                          <p className="text-xs text-ink-muted mt-0.5 leading-snug break-words">
                             {member.is_today_complete
-                              ? 'Done today'
+                              ? 'Done today ✓'
                               : `${member.tasks_done_today} of ${member.tasks_total_today} today`}
                           </p>
                         </div>
-                      </div>
+                      </button>
 
-                      <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                      {/* Right: Nudge, %, and Owner Remove */}
+                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                         {!member.is_you && !member.is_today_complete && (
                           <button
                             type="button"
                             aria-label={`Nudge ${member.display_name}`}
                             disabled={member.nudged_today || nudgeLoadingId === member.user_id}
                             onClick={() => handleNudge(member.user_id)}
-                            className={`text-xs font-semibold px-2.5 sm:px-3 py-1.5 rounded-[10px] flex items-center gap-1.5 transition-all min-h-touch focus-visible:ring-2 focus-visible:ring-accent ${
+                            className={`text-xs font-semibold px-2.5 py-1.5 rounded-xl flex items-center gap-1 transition-all min-h-touch focus-visible:ring-2 focus-visible:ring-accent ${
                               member.nudged_today
                                 ? 'bg-slate-100 text-ink-muted cursor-default'
-                                : 'bg-white border border-[#CBD5E1] text-accent hover:bg-slate-50 active:scale-95 shadow-2xs'
+                                : 'bg-white border border-[#CBD5E1] text-accent hover:bg-accent-tint/50 active:scale-95 shadow-2xs'
                             }`}
                           >
                             <svg
@@ -727,9 +746,14 @@ export default function SquadPage() {
                           </button>
                         )}
 
-                        <span className="font-heading font-bold text-lg sm:text-xl text-ink min-w-[42px] text-right">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMemberIndex(idx)}
+                          aria-label={`Open ${member.display_name} stats`}
+                          className="font-heading font-bold text-base sm:text-lg text-ink min-w-[42px] text-right py-2 rounded-lg hover:text-accent transition-colors"
+                        >
                           {member.consistency_percent}%
-                        </span>
+                        </button>
 
                         {isOwner && !member.is_you && (
                           <button
@@ -738,7 +762,7 @@ export default function SquadPage() {
                             disabled={removingUserId === member.user_id}
                             aria-label={`Remove ${member.display_name} from squad`}
                             title={`Remove ${member.display_name}`}
-                            className="w-9 h-11 flex items-center justify-center rounded-lg text-ink-muted hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50"
+                            className="w-9 h-11 flex items-center justify-center rounded-xl text-ink-muted hover:text-red-600 hover:bg-red-50 transition-colors disabled:opacity-50"
                           >
                             <svg
                               className="w-4 h-4 stroke-current"
@@ -764,12 +788,12 @@ export default function SquadPage() {
             </div>
 
             {/* Invite Code Pill & Owner Rotate + Share Actions */}
-            <div className="mt-4 bg-white rounded-2xl border border-card-border p-3.5 shadow-2xs flex items-center justify-between gap-2">
+            <div className="mt-4 bg-white rounded-[20px] border border-[#E2E8F0] p-4 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)] flex items-center justify-between gap-2 flex-wrap">
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
                   Squad invite code
                 </p>
-                <p className="font-heading font-bold text-base text-ink tracking-wider mt-0.5 select-all">
+                <p className="font-heading font-bold text-base text-ink tracking-wider mt-0.5 select-all break-all">
                   {squad.invite_code}
                 </p>
               </div>
@@ -779,7 +803,7 @@ export default function SquadPage() {
                     type="button"
                     onClick={handleRotateInvite}
                     disabled={rotatingCode}
-                    className="px-3 py-2 rounded-xl border border-card-border bg-frost text-ink-muted hover:text-ink font-semibold text-xs transition-colors min-h-touch disabled:opacity-50"
+                    className="px-3 py-2 rounded-xl border border-[#E2E8F0] bg-frost text-ink-muted hover:text-ink font-semibold text-xs transition-colors min-h-touch disabled:opacity-50"
                   >
                     {rotatingCode ? '...' : 'New code'}
                   </button>
@@ -800,7 +824,7 @@ export default function SquadPage() {
                 type="button"
                 onClick={handleCopyInviteLink}
                 aria-label="Copy squad invite link to clipboard"
-                className="w-full h-[52px] rounded-[14px] bg-accent hover:bg-accent-hover text-white font-semibold text-base flex items-center justify-center gap-2 transition-colors active:scale-[0.99] shadow-xs min-h-touch focus-visible:ring-2 focus-visible:ring-accent"
+                className="w-full h-[52px] rounded-2xl bg-gradient-to-r from-[#2358D8] to-[#2F68F2] hover:from-[#1D4CB8] hover:to-[#2358D8] text-white font-semibold text-base flex items-center justify-center gap-2 transition-all active:scale-[0.99] shadow-[0_8px_20px_-6px_rgba(35,88,216,0.45)] min-h-touch focus-visible:ring-2 focus-visible:ring-accent"
               >
                 <svg
                   className="w-4 h-4 stroke-white"
@@ -816,7 +840,7 @@ export default function SquadPage() {
                 <span>Copy invite link</span>
               </button>
 
-              <div className="flex items-center justify-between gap-2 pt-1">
+              <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
                 <button
                   type="button"
                   onClick={() => setShowJoinForm((prev) => !prev)}
@@ -837,7 +861,7 @@ export default function SquadPage() {
               {showJoinForm && (
                 <form
                   onSubmit={handleJoinByCode}
-                  className="bg-white rounded-2xl border border-card-border p-3.5 shadow-2xs flex items-center gap-2"
+                  className="bg-white rounded-[20px] border border-[#E2E8F0] p-3.5 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)] flex items-center gap-2"
                 >
                   <input
                     type="text"
@@ -845,19 +869,19 @@ export default function SquadPage() {
                     onChange={(e) => setJoinInput(e.target.value)}
                     placeholder="Paste friend's code or link"
                     aria-label="Friend invite code or link"
-                    className="flex-1 min-w-0 h-[44px] px-3 rounded-[12px] bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+                    className="flex-1 min-w-0 h-[44px] px-3 rounded-xl bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
                   />
                   <button
                     type="submit"
                     disabled={joining || !joinInput.trim()}
-                    className="h-[44px] px-4 rounded-[12px] bg-ink text-white font-semibold text-sm hover:bg-slate-800 disabled:opacity-50 min-h-touch shrink-0"
+                    className="h-[44px] px-4 rounded-xl bg-ink text-white font-semibold text-sm hover:bg-slate-800 disabled:opacity-50 min-h-touch shrink-0"
                   >
                     {joining ? 'Joining...' : 'Join'}
                   </button>
                 </form>
               )}
 
-              <div className="flex items-center gap-2 pt-1 text-xs text-ink-muted justify-center">
+              <div className="flex items-center gap-2 pt-1 text-xs text-ink-muted justify-center text-center">
                 <svg
                   className="w-3.5 h-3.5 text-ink-muted shrink-0"
                   viewBox="0 0 24 24"
@@ -874,6 +898,139 @@ export default function SquadPage() {
           </>
         )}
       </main>
+
+      {/* Friend Brief Metrics Subwindow / Modal */}
+      {selectedMember && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="friend-modal-title"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-ink/40 backdrop-blur-[2px] p-4"
+          onClick={() => setSelectedMemberIndex(null)}
+        >
+          <div
+            className="w-full max-w-[390px] bg-white rounded-[24px] border border-[#E2E8F0] p-5 shadow-2xl space-y-4 animate-in fade-in"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Top Bar */}
+            <div className="flex items-center justify-between">
+              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-accent-tint text-accent">
+                Rank #{(selectedMemberIndex ?? 0) + 1} in {squad?.name || 'Squad'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedMemberIndex(null)}
+                aria-label="Close member profile"
+                className="w-10 h-10 rounded-full hover:bg-slate-100 flex items-center justify-center text-ink-muted hover:text-ink transition-colors"
+              >
+                <svg
+                  className="w-5 h-5 stroke-current"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  strokeWidth="2.2"
+                  strokeLinecap="round"
+                >
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
+
+            {/* Avatar & Name */}
+            <div className="flex flex-col items-center text-center pt-1">
+              <Avatar
+                avatarUrl={selectedMember.avatar_url}
+                name={selectedMember.display_name}
+                seed={selectedMember.user_id}
+                size="xl"
+                highlight={selectedMember.is_today_complete}
+              />
+              <h2
+                id="friend-modal-title"
+                className="mt-3 font-heading font-bold text-xl text-ink break-words max-w-full"
+              >
+                {selectedMember.is_you ? `${selectedMember.display_name} (You)` : selectedMember.display_name}
+              </h2>
+              {selectedMember.username && (
+                <p className="text-xs text-ink-muted mt-0.5 break-all">
+                  @{selectedMember.username}
+                </p>
+              )}
+            </div>
+
+            {/* Brief Metrics Cards */}
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              <div className="p-3 rounded-2xl bg-frost border border-[#E2E8F0]/80 text-center">
+                <p className="font-heading font-bold text-lg text-ink">
+                  {selectedMember.consistency_percent}%
+                </p>
+                <p className="text-[11px] text-ink-muted mt-0.5">Consistency</p>
+              </div>
+              <div className="p-3 rounded-2xl bg-frost border border-[#E2E8F0]/80 text-center">
+                <p className="font-heading font-bold text-lg text-ink">
+                  {selectedMember.tasks_done_today}/{selectedMember.tasks_total_today}
+                </p>
+                <p className="text-[11px] text-ink-muted mt-0.5">Done today</p>
+              </div>
+              <div className="p-3 rounded-2xl bg-frost border border-[#E2E8F0]/80 text-center">
+                <p className="font-heading font-bold text-lg text-ink">
+                  {selectedMember.challenge_length
+                    ? `${selectedMember.challenge_day || 1}/${selectedMember.challenge_length}`
+                    : '—'}
+                </p>
+                <p className="text-[11px] text-ink-muted mt-0.5">Arc day</p>
+              </div>
+            </div>
+
+            {/* Consistency Bar */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs text-ink-muted">
+                <span>Overall completion</span>
+                <span className="font-semibold text-ink">
+                  {selectedMember.is_today_complete ? 'Locked in today ✓' : 'In progress today'}
+                </span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-[#E5EAF1] overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#2358D8] to-[#4C80FA] transition-all duration-300"
+                  style={{ width: `${selectedMember.consistency_percent}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Actions */}
+            <div className="pt-1 flex items-center gap-2">
+              {!selectedMember.is_you && !selectedMember.is_today_complete && (
+                <button
+                  type="button"
+                  disabled={
+                    selectedMember.nudged_today || nudgeLoadingId === selectedMember.user_id
+                  }
+                  onClick={() => handleNudge(selectedMember.user_id)}
+                  className={`flex-1 h-[46px] rounded-xl font-semibold text-sm transition-all min-h-touch ${
+                    selectedMember.nudged_today
+                      ? 'bg-slate-100 text-ink-muted cursor-default'
+                      : 'bg-accent hover:bg-accent-hover text-white shadow-xs'
+                  }`}
+                >
+                  {selectedMember.nudged_today ? 'Nudged today ✓' : 'Send friendly nudge'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedMemberIndex(null)}
+                className="flex-1 h-[46px] rounded-xl border border-[#E2E8F0] bg-white hover:bg-slate-50 text-ink font-semibold text-sm min-h-touch"
+              >
+                Close
+              </button>
+            </div>
+
+            <p className="text-[11px] text-ink-muted text-center">
+              Private by design — personal task names stay hidden.
+            </p>
+          </div>
+        </div>
+      )}
 
       <BottomNav />
     </div>

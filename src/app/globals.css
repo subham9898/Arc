@@ -24,7 +24,7 @@ body {
   touch-action: manipulation;
 }
 
-/* Ensure mobile-first centered viewport on wide screens */
+/* Ensure mobile-first centered viewport on wide screens with soft atmospheric glow */
 .app-viewport {
   width: 100%;
   max-width: 430px;
@@ -32,7 +32,8 @@ body {
   margin: 0 auto;
   position: relative;
   background-color: #F4F7FA;
-  box-shadow: 0 0 40px rgba(15, 27, 45, 0.05);
+  background-image: radial-gradient(circle at 50% -110px, rgba(35, 88, 216, 0.085), transparent 62%);
+  box-shadow: 0 0 50px rgba(15, 27, 45, 0.06);
   display: flex;
   flex-direction: column;
 }

@@ -375,9 +375,9 @@ export default function ProgressPage() {
         </p>
 
         {/* 3 Stat Cards Row */}
-        <div className="mt-5 grid grid-cols-3 gap-2 sm:gap-2.5">
+        <div className="mt-5 grid grid-cols-3 gap-2.5">
           {/* Stat 1: Current Streak */}
-          <div className="bg-white rounded-2xl border border-card-border p-3 sm:p-3.5 shadow-2xs">
+          <div className="bg-white rounded-[20px] border border-[#E2E8F0] p-3 sm:p-3.5 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)]">
             <p className="font-heading font-bold text-xl sm:text-2xl text-ink leading-tight">
               {streakInfo.currentStreak} days
             </p>
@@ -387,7 +387,7 @@ export default function ProgressPage() {
           </div>
 
           {/* Stat 2: Tasks Done % */}
-          <div className="bg-white rounded-2xl border border-card-border p-3 sm:p-3.5 shadow-2xs">
+          <div className="bg-white rounded-[20px] border border-[#E2E8F0] p-3 sm:p-3.5 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)]">
             <p className="font-heading font-bold text-xl sm:text-2xl text-ink leading-tight">
               {tasksDonePercent}%
             </p>
@@ -397,7 +397,7 @@ export default function ProgressPage() {
           </div>
 
           {/* Stat 3: Grace Days Left */}
-          <div className="bg-white rounded-2xl border border-card-border p-3 sm:p-3.5 shadow-2xs">
+          <div className="bg-white rounded-[20px] border border-[#E2E8F0] p-3 sm:p-3.5 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)]">
             <p className="font-heading font-bold text-xl sm:text-2xl text-ink leading-tight">
               {streakInfo.graceDaysRemaining} left
             </p>
@@ -408,7 +408,7 @@ export default function ProgressPage() {
         </div>
 
         {/* Heatmap Card */}
-        <div className="mt-4 bg-white rounded-2xl border border-card-border p-4 sm:p-5 shadow-2xs">
+        <div className="mt-4 bg-white rounded-[20px] border border-[#E2E8F0] p-4 sm:p-5 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)]">
           {/* Header */}
           <div className="flex items-center justify-between mb-4">
             <h3 className="font-heading font-bold text-base text-ink">
@@ -536,7 +536,7 @@ export default function ProgressPage() {
 
         {/* Weekly Recap Card */}
         {weeklyRecap && (
-          <div className="mt-4 bg-white rounded-2xl border border-card-border p-4 sm:p-5 shadow-2xs">
+          <div className="mt-4 bg-white rounded-[20px] border border-[#E2E8F0] p-4 sm:p-5 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)]">
             <h3 className="font-heading font-bold text-base text-ink">
               {weeklyRecap.title}
             </h3>

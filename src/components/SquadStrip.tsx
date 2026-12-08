@@ -1,7 +1,9 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
+import Link from 'next/link';
 import { createClient } from '@/utils/supabase/client';
+import { Avatar } from '@/components/Avatar';
 import {
   getSquadStripCache,
   setSquadStripCache,
@@ -61,7 +63,6 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
 
     if (!squadId) return;
 
-    // Realtime subscription: updates live whenever task_checks change
     const channel = supabase
       .channel(`squad-strip-${squadId}`)
       .on(
@@ -90,26 +91,25 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
   const totalSquadCount = members.length;
 
   return (
-    <div className="mt-4 bg-white rounded-2xl border border-card-border p-4 shadow-2xs">
+    <Link
+      href="/squad"
+      className="block mt-4 bg-white rounded-[20px] border border-[#E2E8F0] p-4 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.06)] hover:border-slate-300 transition-all"
+    >
       {/* Header */}
-      <div className="flex items-center justify-between mb-3">
-        <h3 className="font-heading font-semibold text-base text-ink">
+      <div className="flex items-center justify-between mb-3 gap-2">
+        <h3 className="font-heading font-semibold text-[15px] text-ink">
           Squad today
         </h3>
-        <span className="text-xs sm:text-sm text-ink-muted font-normal">
+        <span className="text-xs text-ink-muted font-medium px-2.5 py-0.5 rounded-full bg-frost">
           {completedTodayCount === 0
-            ? `0 of ${totalSquadCount} done · First to finish?`
+            ? `0 of ${totalSquadCount} done`
             : `${completedTodayCount} of ${totalSquadCount} done`}
         </span>
       </div>
 
       {/* Horizontal Avatars List */}
-      <div className="flex items-center justify-around gap-2 pt-1 overflow-x-auto">
+      <div className="flex items-center justify-around gap-2.5 pt-0.5 overflow-x-auto">
         {members.map((member) => {
-          const initial = (
-            member.is_you ? 'Y' : (member.display_name || 'M')[0]
-          ).toUpperCase();
-
           const ratio =
             member.tasks_total_today > 0
               ? Math.min(1, member.tasks_done_today / member.tasks_total_today)
@@ -132,7 +132,7 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
                     cy="26"
                     r={radius}
                     fill="none"
-                    stroke="#DDE4EC"
+                    stroke="#E5EAF1"
                     strokeWidth="3"
                   />
                   {ratio > 0 && (
@@ -151,24 +151,23 @@ export const SquadStrip: React.FC<SquadStripProps> = ({ squadId }) => {
                   )}
                 </svg>
 
-                <div
-                  className={`absolute inset-1.5 rounded-full flex items-center justify-center font-heading font-bold text-sm ${
-                    member.is_today_complete
-                      ? 'bg-accent text-white'
-                      : 'bg-[#E8EFFD] text-accent'
-                  }`}
-                >
-                  {initial}
-                </div>
+                <Avatar
+                  avatarUrl={member.avatar_url}
+                  name={member.display_name}
+                  seed={member.user_id}
+                  size="sm"
+                  highlight={member.is_today_complete}
+                  className="absolute"
+                />
               </div>
 
-              <span className="text-xs font-medium text-ink truncate max-w-[56px] text-center">
+              <span className="text-[11px] font-medium text-ink truncate max-w-[60px] text-center">
                 {member.is_you ? 'You' : member.display_name}
               </span>
             </div>
           );
         })}
       </div>
-    </div>
+    </Link>
   );
 };

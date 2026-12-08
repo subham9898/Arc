@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@/utils/supabase/client';
 import { Logo } from '@/components/Logo';
+import { Avatar } from '@/components/Avatar';
+import { resizeAvatarFileToDataUrl } from '@/lib/avatarUtils';
 import { getCurrentAppDate, getChallengeLifecycleStatus } from '@/lib/challengeLogic';
 import {
   getCachedAuthUser,
@@ -61,6 +63,8 @@ function SettingsContent() {
   const [userEmail, setUserEmail] = useState('');
 
   const [displayName, setDisplayName] = useState('');
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [timezone, setTimezone] = useState('UTC');
   const [rolloverHour, setRolloverHour] = useState<number>(4);
 
@@ -110,12 +114,14 @@ function SettingsContent() {
           ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
           : 'UTC';
 
-      const [profileRes, challengesRes] = await Promise.all([
-        supabase
-          .from('profiles')
-          .select('display_name, username, timezone, day_rollover_hour')
-          .eq('id', user.id)
-          .maybeSingle(),
+      const profileQuery = supabase
+        .from('profiles')
+        .select('display_name, username, avatar_url, timezone, day_rollover_hour')
+        .eq('id', user.id)
+        .maybeSingle();
+
+      const [initialProfileRes, challengesRes] = await Promise.all([
+        profileQuery,
         supabase
           .from('challenges')
           .select('id, name, start_date, length_days, created_at')
@@ -124,17 +130,36 @@ function SettingsContent() {
           .limit(15),
       ]);
 
-      if (profileRes.data) {
+      let profileData: {
+        display_name?: string | null;
+        username?: string | null;
+        avatar_url?: string | null;
+        timezone?: string | null;
+        day_rollover_hour?: number | null;
+      } | null = initialProfileRes.data;
+
+      if (initialProfileRes.error && initialProfileRes.error.message.includes('avatar_url')) {
+        const fallbackRes = await supabase
+          .from('profiles')
+          .select('display_name, username, timezone, day_rollover_hour')
+          .eq('id', user.id)
+          .maybeSingle();
+        profileData = fallbackRes.data;
+      }
+
+      if (profileData) {
         setDisplayName(
-          profileRes.data.display_name ||
-            profileRes.data.username ||
+          profileData.display_name ||
+            profileData.username ||
             user.email?.split('@')[0] ||
             ''
         );
-        setTimezone(profileRes.data.timezone || detectedTz);
-        setRolloverHour(profileRes.data.day_rollover_hour ?? 4);
+        setAvatarUrl(profileData.avatar_url || null);
+        setTimezone(profileData.timezone || detectedTz);
+        setRolloverHour(profileData.day_rollover_hour ?? 4);
       } else {
         setDisplayName(user.email?.split('@')[0] || '');
+        setAvatarUrl(null);
         setTimezone(detectedTz);
       }
 
@@ -161,6 +186,67 @@ function SettingsContent() {
     if (COMMON_TIMEZONES.includes(timezone)) return COMMON_TIMEZONES;
     return [timezone, ...COMMON_TIMEZONES];
   }, [timezone]);
+
+  const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !userId) return;
+
+    setUploadingAvatar(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+
+    try {
+      const dataUrl = await resizeAvatarFileToDataUrl(file);
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          avatar_url: dataUrl,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', userId);
+
+      if (error) throw error;
+
+      setAvatarUrl(dataUrl);
+      clearAllAppCaches();
+      setStatusMessage('Profile picture updated!');
+      setTimeout(() => setStatusMessage(null), 3000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not update profile picture.';
+      setErrorMessage(msg);
+    } finally {
+      setUploadingAvatar(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    if (!userId) return;
+    setUploadingAvatar(true);
+    setErrorMessage(null);
+
+    try {
+      const { error } = await supabase
+        .from('profiles')
+        .update({
+          avatar_url: null,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', userId);
+
+      if (error) throw error;
+
+      setAvatarUrl(null);
+      clearAllAppCaches();
+      setStatusMessage('Profile picture removed.');
+      setTimeout(() => setStatusMessage(null), 3000);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not remove profile picture.';
+      setErrorMessage(msg);
+    } finally {
+      setUploadingAvatar(false);
+    }
+  };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -450,11 +536,46 @@ function SettingsContent() {
         {/* Profile & Day Rollover Form */}
         <form
           onSubmit={handleSaveProfile}
-          className="mt-5 bg-white rounded-2xl border border-card-border p-4 shadow-2xs space-y-4"
+          className="mt-5 bg-white rounded-[20px] border border-card-border p-4 sm:p-5 shadow-[0_6px_24px_-8px_rgba(15,27,45,0.08)] space-y-4"
         >
           <h2 className="font-heading font-bold text-base text-ink">
             Profile &amp; Schedule
           </h2>
+
+          {/* Profile Picture Uploader */}
+          <div className="flex items-center gap-4 p-3 rounded-2xl bg-frost/80 border border-card-border/70">
+            <Avatar
+              avatarUrl={avatarUrl}
+              name={displayName || userEmail}
+              seed={userId || userEmail}
+              size="lg"
+            />
+            <div className="flex-1 min-w-0 space-y-1.5">
+              <p className="text-xs font-semibold text-ink">Profile picture</p>
+              <div className="flex items-center gap-2 flex-wrap">
+                <label className="cursor-pointer inline-flex items-center justify-center h-[36px] px-3.5 rounded-xl bg-white border border-[#CBD5E1] hover:bg-slate-50 text-xs font-semibold text-ink shadow-2xs transition-colors">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleAvatarChange}
+                    disabled={uploadingAvatar}
+                    className="sr-only"
+                  />
+                  <span>{uploadingAvatar ? 'Uploading...' : avatarUrl ? 'Change photo' : 'Upload photo'}</span>
+                </label>
+                {avatarUrl && (
+                  <button
+                    type="button"
+                    onClick={handleRemoveAvatar}
+                    disabled={uploadingAvatar}
+                    className="h-[36px] px-2.5 rounded-xl text-xs font-semibold text-ink-muted hover:text-red-600 transition-colors"
+                  >
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
 
           <div>
             <label
