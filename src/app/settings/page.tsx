@@ -556,7 +556,7 @@ function SettingsContent() {
                 <label className="cursor-pointer inline-flex items-center justify-center h-[36px] px-3.5 rounded-xl bg-white border border-[#CBD5E1] hover:bg-slate-50 text-xs font-semibold text-ink shadow-2xs transition-colors">
                   <input
                     type="file"
-                    accept="image/*"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
                     onChange={handleAvatarChange}
                     disabled={uploadingAvatar}
                     className="sr-only"
