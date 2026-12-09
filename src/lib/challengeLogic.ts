@@ -120,10 +120,78 @@ export function getChallengeLifecycleStatus(
 }
 
 /**
+ * Returns how many tasks were active on a specific app calendar date.
+ * Tasks added mid-challenge only count from their added_date forward.
+ */
+export function getRequiredTasksCountForDate(
+  dateStr: string,
+  startDateStr: string,
+  tasksAddedDates?: Array<string | null | undefined>,
+  fallbackTotalCount: number = 0
+): number {
+  if (!tasksAddedDates || tasksAddedDates.length === 0) {
+    return fallbackTotalCount;
+  }
+  return tasksAddedDates.filter((d) => (d || startDateStr) <= dateStr).length;
+}
+
+/**
+ * Calculates total completion percentage across active challenge days,
+ * counting tasks added mid-challenge only from the day they were added.
+ */
+export function calculateTasksDonePercent(params: {
+  startDateStr: string;
+  currentAppDateStr: string;
+  lengthDays: number;
+  dailyChecksCount: Record<string, number>;
+  totalTasksCount: number;
+  tasksAddedDates?: Array<string | null | undefined>;
+}): number {
+  const {
+    startDateStr,
+    currentAppDateStr,
+    lengthDays,
+    dailyChecksCount,
+    totalTasksCount,
+    tasksAddedDates,
+  } = params;
+
+  if (totalTasksCount <= 0 || currentAppDateStr < startDateStr) return 0;
+
+  const [sYear, sMonth, sDay] = startDateStr.split('-').map(Number);
+  const [cYear, cMonth, cDay] = currentAppDateStr.split('-').map(Number);
+
+  const startUtc = Date.UTC(sYear, sMonth - 1, sDay);
+  const maxEndUtc = startUtc + (lengthDays - 1) * 24 * 60 * 60 * 1000;
+  const effectiveEndUtc = Math.min(Date.UTC(cYear, cMonth - 1, cDay), maxEndUtc);
+
+  let totalDue = 0;
+  let totalChecks = 0;
+  let iterUtc = startUtc;
+
+  while (iterUtc <= effectiveEndUtc) {
+    const dateStr = new Date(iterUtc).toISOString().split('T')[0];
+    const req = getRequiredTasksCountForDate(
+      dateStr,
+      startDateStr,
+      tasksAddedDates,
+      totalTasksCount
+    );
+    totalDue += req;
+    totalChecks += dailyChecksCount[dateStr] || 0;
+    iterUtc += 24 * 60 * 60 * 1000;
+  }
+
+  if (totalDue === 0) return 0;
+  return Math.min(100, Math.round((totalChecks / totalDue) * 100));
+}
+
+/**
  * Calculates current streak and remaining grace days.
  * Rule:
  * - 2 grace days per challenge, used automatically on a missed day so the streak does not reset.
  * - Today does not break the streak if it's still in progress.
+ * - Tasks added mid-challenge only count from their added_date forward.
  */
 export function calculateStreakAndGraceDays(params: {
   startDateStr: string;
@@ -131,6 +199,7 @@ export function calculateStreakAndGraceDays(params: {
   totalTasksCount: number;
   dailyChecksCount: Record<string, number>;
   graceDaysTotal?: number;
+  tasksAddedDates?: Array<string | null | undefined>;
 }): StreakResult {
   const {
     startDateStr,
@@ -138,6 +207,7 @@ export function calculateStreakAndGraceDays(params: {
     totalTasksCount,
     dailyChecksCount,
     graceDaysTotal = 2,
+    tasksAddedDates,
   } = params;
 
   if (totalTasksCount <= 0) {
@@ -161,10 +231,23 @@ export function calculateStreakAndGraceDays(params: {
   let graceDaysUsed = 0;
 
   const yesterdayStr = getYesterdayDate(currentAppDateStr);
+  const yesterdayRequired = getRequiredTasksCountForDate(
+    yesterdayStr,
+    startDateStr,
+    tasksAddedDates,
+    totalTasksCount
+  );
+  const todayRequired = getRequiredTasksCountForDate(
+    currentAppDateStr,
+    startDateStr,
+    tasksAddedDates,
+    totalTasksCount
+  );
+
   const isYesterdayComplete =
-    (dailyChecksCount[yesterdayStr] || 0) >= totalTasksCount;
+    yesterdayRequired > 0 && (dailyChecksCount[yesterdayStr] || 0) >= yesterdayRequired;
   const isTodayComplete =
-    (dailyChecksCount[currentAppDateStr] || 0) >= totalTasksCount;
+    todayRequired > 0 && (dailyChecksCount[currentAppDateStr] || 0) >= todayRequired;
 
   // If current date is before start date
   if (currentUtc < startUtc) {
@@ -183,8 +266,14 @@ export function calculateStreakAndGraceDays(params: {
     const iterDate = new Date(iterUtc);
     const dateStr = iterDate.toISOString().split('T')[0];
     const checks = dailyChecksCount[dateStr] || 0;
+    const dayRequired = getRequiredTasksCountForDate(
+      dateStr,
+      startDateStr,
+      tasksAddedDates,
+      totalTasksCount
+    );
 
-    if (checks >= totalTasksCount) {
+    if (dayRequired <= 0 || checks >= dayRequired) {
       currentStreak += 1;
     } else {
       // Missed day

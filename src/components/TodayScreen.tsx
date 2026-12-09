@@ -33,6 +33,7 @@ import {
   isCacheFresh,
   updateTodayChecksInCache,
   updateTodayTasksOrderInCache,
+  addTaskToTodayCache,
   clearAllAppCaches,
 } from '@/lib/appCache';
 import { fetchActiveSquadForUser } from '@/lib/squadService';
@@ -48,6 +49,7 @@ interface TaskItem {
   position: number;
   remind_minutes: number | null;
   remind_style: string;
+  added_date?: string | null;
 }
 
 interface ChallengeData {
@@ -82,6 +84,11 @@ export const TodayScreen: React.FC = () => {
   const [isReordering, setIsReordering] = useState<boolean>(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [savingOrder, setSavingOrder] = useState<boolean>(false);
+
+  // Mid-challenge add task state (adding allowed, removing remains locked)
+  const [isAddingTask, setIsAddingTask] = useState<boolean>(false);
+  const [newTaskLabel, setNewTaskLabel] = useState<string>('');
+  const [addingTaskSaving, setAddingTaskSaving] = useState<boolean>(false);
   
   const [rolloverHour, setRolloverHour] = useState<number>(4);
   const [userTimezone, setUserTimezone] = useState<string>('UTC');
@@ -253,11 +260,11 @@ export const TodayScreen: React.FC = () => {
         const activeChallenge = challenges[0];
         setChallenge(activeChallenge);
 
-        // Fetch tasks and checks in parallel
-        const [taskRes, checkRes] = await Promise.all([
+        // Fetch tasks and checks in parallel (graceful fallback if added_date migration hasn't run yet)
+        const [initialTaskRes, checkRes] = await Promise.all([
           supabase
             .from('tasks')
-            .select('id, label, position, remind_minutes, remind_style')
+            .select('id, label, position, remind_minutes, remind_style, added_date')
             .eq('challenge_id', activeChallenge.id)
             .order('position', { ascending: true }),
           supabase
@@ -267,14 +274,26 @@ export const TodayScreen: React.FC = () => {
             .gte('date', activeChallenge.start_date),
         ]);
 
-        if (taskRes.error) {
-          console.error('Tasks fetch error:', taskRes.error.message);
+        let currentTasks: TaskItem[] = (initialTaskRes.data as TaskItem[]) || [];
+
+        if (initialTaskRes.error && initialTaskRes.error.message.includes('added_date')) {
+          const fallbackTaskRes = await supabase
+            .from('tasks')
+            .select('id, label, position, remind_minutes, remind_style')
+            .eq('challenge_id', activeChallenge.id)
+            .order('position', { ascending: true });
+          currentTasks = (fallbackTaskRes.data || []).map((t) => ({
+            ...(t as TaskItem),
+            added_date: activeChallenge.start_date,
+          }));
+        } else if (initialTaskRes.error) {
+          console.error('Tasks fetch error:', initialTaskRes.error.message);
         }
+
         if (checkRes.error) {
           console.error('Checks fetch error:', checkRes.error.message);
         }
 
-        const currentTasks = taskRes.data || [];
         setTasks(currentTasks);
 
         const dateMap: Record<string, Set<string>> = {};
@@ -421,6 +440,20 @@ export const TodayScreen: React.FC = () => {
     return getChallengeLifecycleStatus(challenge.start_date, todayAppDate, challenge.length_days);
   }, [challenge, todayAppDate]);
 
+  const tasksAddedDates = useMemo(() => {
+    if (!challenge || tasks.length === 0) return undefined;
+    return tasks.map((t) => t.added_date || challenge.start_date);
+  }, [challenge, tasks]);
+
+  // Visible tasks for the currently viewed date (backfill hides tasks added today)
+  const visibleTasks = useMemo(() => {
+    if (!challenge) return tasks;
+    if (viewDateMode === 'today') return tasks;
+    return tasks.filter(
+      (t) => (t.added_date || challenge.start_date) <= activeDateStr
+    );
+  }, [challenge, tasks, viewDateMode, activeDateStr]);
+
   // Streak & Grace days
   const streakInfo = useMemo(() => {
     if (!challenge || tasks.length === 0) {
@@ -436,17 +469,21 @@ export const TodayScreen: React.FC = () => {
       startDateStr: challenge.start_date,
       currentAppDateStr: todayAppDate,
       totalTasksCount: tasks.length,
+      tasksAddedDates,
       dailyChecksCount: counts,
       graceDaysTotal: challenge.grace_days_total ?? 2,
     });
-  }, [challenge, tasks.length, checksByDate, todayAppDate]);
+  }, [challenge, tasks.length, tasksAddedDates, checksByDate, todayAppDate]);
 
   const activeCheckedSet = useMemo(() => {
     return checksByDate[activeDateStr] || new Set<string>();
   }, [checksByDate, activeDateStr]);
 
-  const doneCount = activeCheckedSet.size;
-  const totalCount = tasks.length;
+  const doneCount = useMemo(() => {
+    if (visibleTasks.length === 0) return 0;
+    return visibleTasks.filter((t) => activeCheckedSet.has(t.id)).length;
+  }, [visibleTasks, activeCheckedSet]);
+  const totalCount = visibleTasks.length;
   const progressPercent = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
   const isAllDone = totalCount > 0 && doneCount === totalCount;
 
@@ -691,6 +728,86 @@ export const TodayScreen: React.FC = () => {
       }
     } finally {
       setSavingOrder(false);
+    }
+  };
+
+  // Add new task during active challenge (cannot remove existing tasks)
+  const handleAddMidChallengeTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!challenge || !userId) return;
+
+    const trimmed = newTaskLabel.trim();
+    if (!trimmed) return;
+    if (tasks.length >= 10) {
+      setActionError('You can have at most 10 daily tasks.');
+      return;
+    }
+
+    setActionError(null);
+    setAddingTaskSaving(true);
+
+    try {
+      const { data: rpcData, error: rpcError } = await supabase.rpc('add_challenge_task', {
+        p_challenge_id: challenge.id,
+        p_label: trimmed,
+        p_added_date: todayAppDate,
+      });
+
+      let createdTask: TaskItem | null = null;
+
+      if (!rpcError && rpcData) {
+        const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
+        if (row?.id) {
+          createdTask = row as TaskItem;
+        }
+      } else if (rpcError) {
+        const msgLower = rpcError.message.toLowerCase();
+        if (
+          rpcError.code === '42883' ||
+          rpcError.code === 'PGRST202' ||
+          msgLower.includes('could not find the function') ||
+          msgLower.includes('does not exist')
+        ) {
+          // Fallback if RPC migration not yet run
+          const nextPos = tasks.length > 0 ? Math.max(...tasks.map((t) => t.position)) + 1 : 0;
+          const { data: inserted, error: insErr } = await supabase
+            .from('tasks')
+            .insert({
+              challenge_id: challenge.id,
+              label: trimmed,
+              position: nextPos,
+              remind_style: 'notification',
+              skip_if_done: true,
+              follow_up: true,
+            })
+            .select('id, label, position, remind_minutes, remind_style')
+            .single();
+
+          if (insErr) throw insErr;
+          createdTask = { ...(inserted as TaskItem), added_date: todayAppDate };
+        } else {
+          throw rpcError;
+        }
+      }
+
+      if (createdTask) {
+        setTasks((prev) => [...prev, createdTask!]);
+        addTaskToTodayCache(createdTask);
+        setNewTaskLabel('');
+        setIsAddingTask(false);
+      }
+    } catch (err: unknown) {
+      console.error('Add task failed:', err);
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('locked')) {
+        setActionError(
+          'Database trigger still blocks adding tasks. Run supabase/migrations/20261209000000_mid_challenge_add_tasks.sql in Supabase SQL Editor.'
+        );
+      } else {
+        setActionError(msg || 'Could not add task. Please try again.');
+      }
+    } finally {
+      setAddingTaskSaving(false);
     }
   };
 
@@ -1038,15 +1155,8 @@ export const TodayScreen: React.FC = () => {
         )}
 
         {/* Task Rows List */}
-        {isReordering && (
-          <div className="mt-4 px-3.5 py-2.5 rounded-2xl bg-accent-tint/80 border border-accent/20 text-xs font-medium text-accent flex items-center justify-between gap-2">
-            <span>Drag rows or use the arrows to arrange your day.</span>
-            {savingOrder && <span className="font-semibold">Saving...</span>}
-          </div>
-        )}
-
         <div className="mt-4 space-y-2.5">
-          {tasks.map((task, idx) => {
+          {visibleTasks.map((task, idx) => {
             const isChecked = activeCheckedSet.has(task.id);
 
             if (isReordering) {
@@ -1216,6 +1326,62 @@ export const TodayScreen: React.FC = () => {
               </div>
             );
           })}
+
+          {/* Add Task Mid-Challenge (viewDateMode === 'today', non-completed, max 10) */}
+          {!isReordering && !lifecycle?.isCompleted && viewDateMode === 'today' && tasks.length < 10 && (
+            isAddingTask ? (
+              <form
+                onSubmit={handleAddMidChallengeTask}
+                className="bg-white rounded-[20px] border border-[#E2E8F0] p-3 shadow-[0_4px_18px_-6px_rgba(15,27,45,0.06)] flex items-center gap-2"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  value={newTaskLabel}
+                  onChange={(e) => setNewTaskLabel(e.target.value)}
+                  maxLength={80}
+                  placeholder="New daily task"
+                  aria-label="New daily task"
+                  className="flex-1 min-w-0 h-[44px] px-3.5 rounded-xl bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={addingTaskSaving || !newTaskLabel.trim()}
+                  className="h-[44px] px-4 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 min-h-touch shrink-0"
+                >
+                  {addingTaskSaving ? 'Adding...' : 'Add'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingTask(false);
+                    setNewTaskLabel('');
+                  }}
+                  className="h-[44px] px-2.5 text-xs font-semibold text-ink-muted hover:text-ink min-h-touch shrink-0"
+                >
+                  Cancel
+                </button>
+              </form>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setIsAddingTask(true)}
+                className="w-full bg-white/80 hover:bg-white rounded-[20px] border border-dashed border-[#CBD5E1] hover:border-accent/50 px-4 py-3.5 flex items-center justify-between min-h-[56px] transition-all text-ink-muted hover:text-accent"
+              >
+                <span className="text-sm font-semibold">Add a task</span>
+                <svg
+                  className="w-5 h-5 stroke-current"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                >
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+              </button>
+            )
+          )}
         </div>
       </main>
 

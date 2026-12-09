@@ -4,7 +4,7 @@ import Link from 'next/link';
 interface EmptyStateProps {
   icon?: React.ReactNode;
   title: string;
-  description: string;
+  description?: string;
   actionText?: string;
   actionHref?: string;
   onAction?: () => void;
@@ -39,9 +39,11 @@ export const EmptyState: React.FC<EmptyStateProps> = ({
       <h2 className="font-heading font-bold text-lg text-ink">
         {title}
       </h2>
-      <p className="mt-2 text-sm text-ink-muted leading-relaxed max-w-[280px] mx-auto">
-        {description}
-      </p>
+      {description && (
+        <p className="mt-2 text-sm text-ink-muted leading-relaxed max-w-[280px] mx-auto">
+          {description}
+        </p>
+      )}
 
       {actionText && (
         <div className="mt-5">

@@ -582,7 +582,7 @@ function SettingsContent() {
               htmlFor="display-name"
               className="block text-xs font-semibold text-ink-muted mb-1.5"
             >
-              Display name (shown to your Squad)
+              Display name
             </label>
             <input
               id="display-name"
@@ -630,7 +630,7 @@ function SettingsContent() {
               htmlFor="rollover-select"
               className="block text-xs font-semibold text-ink-muted mb-1.5"
             >
-              Day rollover hour (night-owl cutoff)
+              Day rollover hour
             </label>
             <select
               id="rollover-select"
@@ -842,10 +842,6 @@ function SettingsContent() {
                 : 'Off'}
             </span>
           </div>
-
-          <p className="text-xs text-ink-muted leading-relaxed">
-            Receive task reminders and instant Squad nudges on this device.
-          </p>
 
           <button
             type="button"

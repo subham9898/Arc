@@ -20,6 +20,7 @@ export interface CachedTaskItem {
   position: number;
   remind_minutes: number | null;
   remind_style: string;
+  added_date?: string | null;
 }
 
 export interface CachedChallengeData {
@@ -80,7 +81,7 @@ export interface ProgressCachePayload {
   userId: string;
   challenge: CachedChallengeData;
   tasksCount: number;
-  tasksList?: Array<{ id: string; label: string }>;
+  tasksList?: Array<{ id: string; label: string; added_date?: string | null }>;
   dailyChecks: Record<string, number>;
   checkedTaskIdsByDate?: Record<string, string[]>;
   timezone: string;
@@ -319,6 +320,32 @@ export function updateTodayTasksOrderInCache(tasks: CachedTaskItem[]): void {
     ...existing,
     tasks,
   });
+}
+
+export function addTaskToTodayCache(newTask: CachedTaskItem): void {
+  const existing = getTodayCache();
+  if (existing) {
+    setTodayCache({
+      ...existing,
+      tasks: [...existing.tasks, newTask],
+    });
+  }
+
+  const existingProgress = getProgressCache();
+  if (existingProgress) {
+    const updatedList = [
+      ...(existingProgress.tasksList || []),
+      { id: newTask.id, label: newTask.label, added_date: newTask.added_date },
+    ];
+    setProgressCache({
+      ...existingProgress,
+      tasksCount: updatedList.length,
+      tasksList: updatedList,
+    });
+  }
+
+  if (memoryStore.squad) memoryStore.squad.fetchedAt = 0;
+  if (memoryStore.squadStrip) memoryStore.squadStrip.fetchedAt = 0;
 }
 
 // ============================================================================

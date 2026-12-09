@@ -6,6 +6,7 @@ import {
   isBackfillAllowed,
   calculateDayNumber,
   calculateStreakAndGraceDays,
+  calculateTasksDonePercent,
   getGraceShieldStatus,
   getChallengeLifecycleStatus,
 } from './challengeLogic.ts';
@@ -196,4 +197,44 @@ test('Challenge lifecycle status: not started, active, last day, and completed',
   const completed = getChallengeLifecycleStatus('2026-11-01', '2026-12-01', 30);
   assert.strictEqual(completed.isCompleted, true);
   assert.strictEqual(completed.elapsedCalendarDays, 31);
+});
+
+test('Mid-challenge added task: preserves past days streak, grace days, and done %', () => {
+  const tasksAddedDates = ['2026-11-01', '2026-11-01', '2026-11-04'];
+
+  const result = calculateStreakAndGraceDays({
+    startDateStr: '2026-11-01',
+    currentAppDateStr: '2026-11-04',
+    totalTasksCount: 3,
+    tasksAddedDates,
+    dailyChecksCount: {
+      '2026-11-01': 2,
+      '2026-11-02': 2,
+      '2026-11-03': 2,
+      '2026-11-04': 3, // newly added task completed today too
+    },
+    graceDaysTotal: 2,
+  });
+
+  assert.strictEqual(result.currentStreak, 4);
+  assert.strictEqual(result.graceDaysRemaining, 2);
+  assert.strictEqual(result.graceDaysUsed, 0);
+  assert.strictEqual(result.isTodayComplete, true);
+
+  const pct = calculateTasksDonePercent({
+    startDateStr: '2026-11-01',
+    currentAppDateStr: '2026-11-04',
+    lengthDays: 30,
+    dailyChecksCount: {
+      '2026-11-01': 2,
+      '2026-11-02': 2,
+      '2026-11-03': 2,
+      '2026-11-04': 3,
+    },
+    totalTasksCount: 3,
+    tasksAddedDates,
+  });
+
+  // 9 due total (2+2+2+3), 9 completed -> 100%
+  assert.strictEqual(pct, 100);
 });

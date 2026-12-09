@@ -291,9 +291,6 @@ function ReminderEditor() {
                   {timeDisplay.period}
                 </span>
               </div>
-              <p className="text-xs text-ink-muted mt-2">
-                Every day, Day 1 to Day {challengeLength}
-              </p>
             </div>
 
             {/* +15 button */}
@@ -340,32 +337,6 @@ function ReminderEditor() {
               Alarm
             </button>
           </div>
-
-          {/* Description line & Silent mode note */}
-          <p className="mt-2 text-xs text-ink-muted leading-relaxed">
-            {remindStyle === 'notification'
-              ? 'A quiet banner with Done and Snooze buttons.'
-              : 'A persistent repeating notification every 5 minutes until you respond.'}
-          </p>
-
-          {remindStyle === 'alarm' && (
-            <div className="mt-2 p-2.5 rounded-[10px] bg-amber-50 border border-amber-200/70 text-[11px] text-amber-800 flex items-start gap-1.5">
-              <svg
-                className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-              >
-                <circle cx="12" cy="12" r="10" />
-                <line x1="12" y1="8" x2="12" y2="12" />
-                <line x1="12" y1="16" x2="12.01" y2="16" />
-              </svg>
-              <span>
-                Web apps cannot ring through silent mode or mute switches. In Alarm style, Arc sends repeating notifications until marked done or snoozed.
-              </span>
-            </div>
-          )}
         </div>
 
         {/* Switches Card */}
@@ -375,9 +346,6 @@ function ReminderEditor() {
             <div>
               <p className="text-sm font-semibold text-ink">
                 Skip if already done
-              </p>
-              <p className="text-xs text-ink-muted mt-0.5">
-                No reminder once you&apos;ve ticked it.
               </p>
             </div>
             <button
@@ -402,9 +370,6 @@ function ReminderEditor() {
             <div>
               <p className="text-sm font-semibold text-ink">
                 One follow-up
-              </p>
-              <p className="text-xs text-ink-muted mt-0.5">
-                Remind me once more after 30 minutes if still undone.
               </p>
             </div>
             <button
@@ -471,7 +436,7 @@ function ReminderEditor() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
           <div className="bg-[#F4F7FA] rounded-[24px] p-5 w-full max-w-sm max-h-[90vh] overflow-y-auto shadow-2xl border border-card-border animate-in fade-in zoom-in-95">
             {/* Modal Header */}
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between mb-4">
               <h3 className="font-heading font-bold text-xl text-ink">
                 How it looks
               </h3>
@@ -483,9 +448,6 @@ function ReminderEditor() {
                 &times;
               </button>
             </div>
-            <p className="text-xs text-ink-muted mb-4">
-              Tap Done on the alert and the task is ticked.
-            </p>
 
             {/* Notification Style Preview */}
             <div className="mb-4">
@@ -550,10 +512,6 @@ function ReminderEditor() {
                 </div>
               </div>
             </div>
-
-            <p className="text-[11px] text-ink-muted leading-tight mb-4 text-center">
-              Once a task is ticked, its reminders stop for the day. Friends never get a reminder when you miss one.
-            </p>
 
             <button
               type="button"

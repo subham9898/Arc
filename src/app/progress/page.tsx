@@ -12,6 +12,8 @@ import {
   getCurrentAppDate,
   calculateDayNumber,
   calculateStreakAndGraceDays,
+  calculateTasksDonePercent,
+  getRequiredTasksCountForDate,
 } from '@/lib/challengeLogic';
 import {
   getCachedAuthUser,
@@ -44,7 +46,7 @@ export default function ProgressPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [challenge, setChallenge] = useState<ChallengeData | null>(null);
   const [tasksCount, setTasksCount] = useState<number>(0);
-  const [tasksList, setTasksList] = useState<Array<{ id: string; label: string }>>([]);
+  const [tasksList, setTasksList] = useState<Array<{ id: string; label: string; added_date?: string | null }>>([]);
   const [dailyChecks, setDailyChecks] = useState<Record<string, number>>({});
   const [checkedTaskIdsByDate, setCheckedTaskIdsByDate] = useState<Record<string, string[]>>({});
   const [selectedDayNumber, setSelectedDayNumber] = useState<number | null>(null);
@@ -122,11 +124,11 @@ export default function ProgressPage() {
       const activeChallenge = challenges[0];
       setChallenge(activeChallenge);
 
-      // Fetch tasks list and checks in parallel
-      const [tasksRes, checksRes] = await Promise.all([
+      // Fetch tasks list (with added_date fallback) and checks in parallel
+      const [initialTasksRes, checksRes] = await Promise.all([
         supabase
           .from('tasks')
-          .select('id, label, position')
+          .select('id, label, position, added_date')
           .eq('challenge_id', activeChallenge.id)
           .order('position', { ascending: true }),
         supabase
@@ -136,16 +138,33 @@ export default function ProgressPage() {
           .gte('date', activeChallenge.start_date),
       ]);
 
-      if (tasksRes.error) {
-        console.error('Tasks fetch error:', tasksRes.error.message);
+      let taskRowsData: Array<{ id: string; label: string; added_date?: string | null }> =
+        (initialTasksRes.data as Array<{ id: string; label: string; added_date?: string | null }>) ||
+        [];
+
+      if (initialTasksRes.error && initialTasksRes.error.message.includes('added_date')) {
+        const fallbackTasksRes = await supabase
+          .from('tasks')
+          .select('id, label, position')
+          .eq('challenge_id', activeChallenge.id)
+          .order('position', { ascending: true });
+        taskRowsData = (fallbackTasksRes.data || []).map((t) => ({
+          id: t.id as string,
+          label: t.label as string,
+          added_date: activeChallenge.start_date,
+        }));
+      } else if (initialTasksRes.error) {
+        console.error('Tasks fetch error:', initialTasksRes.error.message);
       }
+
       if (checksRes.error) {
         console.error('Checks fetch error:', checksRes.error.message);
       }
 
-      const loadedTasks = (tasksRes.data || []).map((t) => ({
-        id: t.id as string,
-        label: t.label as string,
+      const loadedTasks = taskRowsData.map((t) => ({
+        id: t.id,
+        label: t.label,
+        added_date: t.added_date || activeChallenge.start_date,
       }));
       const tCount = loadedTasks.length;
       setTasksList(loadedTasks);
@@ -196,6 +215,11 @@ export default function ProgressPage() {
     return calculateDayNumber(challenge.start_date, currentAppDate, challenge.length_days);
   }, [challenge, currentAppDate]);
 
+  const tasksAddedDates = useMemo(() => {
+    if (!challenge || tasksList.length === 0) return undefined;
+    return tasksList.map((t) => t.added_date || challenge.start_date);
+  }, [challenge, tasksList]);
+
   // Streak & Grace days
   const streakInfo = useMemo(() => {
     if (!challenge) {
@@ -205,25 +229,24 @@ export default function ProgressPage() {
       startDateStr: challenge.start_date,
       currentAppDateStr: currentAppDate,
       totalTasksCount: tasksCount,
+      tasksAddedDates,
       dailyChecksCount: dailyChecks,
       graceDaysTotal: challenge.grace_days_total ?? 2,
     });
-  }, [challenge, currentAppDate, tasksCount, dailyChecks]);
+  }, [challenge, currentAppDate, tasksCount, tasksAddedDates, dailyChecks]);
 
   // Tasks done %
   const tasksDonePercent = useMemo(() => {
     if (!challenge || tasksCount === 0 || dayNumber === 0) return 0;
-    const totalDue = dayNumber * tasksCount;
-
-    let totalChecks = 0;
-    Object.keys(dailyChecks).forEach((d) => {
-      if (d >= challenge.start_date && d <= currentAppDate) {
-        totalChecks += dailyChecks[d];
-      }
+    return calculateTasksDonePercent({
+      startDateStr: challenge.start_date,
+      currentAppDateStr: currentAppDate,
+      lengthDays: challenge.length_days,
+      dailyChecksCount: dailyChecks,
+      totalTasksCount: tasksCount,
+      tasksAddedDates,
     });
-
-    return Math.min(100, Math.round((totalChecks / totalDue) * 100));
-  }, [challenge, tasksCount, dayNumber, dailyChecks, currentAppDate]);
+  }, [challenge, tasksCount, tasksAddedDates, dayNumber, dailyChecks, currentAppDate]);
 
   // Heatmap Days
   const heatmapDays = useMemo<HeatmapDay[]>(() => {
@@ -237,11 +260,20 @@ export default function ProgressPage() {
       const dayDate = new Date(startUtc + (i - 1) * 24 * 60 * 60 * 1000);
       const dateStr = dayDate.toISOString().split('T')[0];
       const count = dailyChecks[dateStr] || 0;
+      const requiredForDay =
+        dateStr > currentAppDate
+          ? tasksCount
+          : getRequiredTasksCountForDate(
+              dateStr,
+              challenge.start_date,
+              tasksAddedDates,
+              tasksCount
+            );
 
       let status: 'done' | 'partial' | 'today' | 'ahead' = 'ahead';
 
       if (dateStr < currentAppDate) {
-        if (tasksCount > 0 && count >= tasksCount) {
+        if (requiredForDay > 0 && count >= requiredForDay) {
           status = 'done';
         } else {
           status = 'partial';
@@ -257,12 +289,12 @@ export default function ProgressPage() {
         dateStr,
         status,
         checksCount: count,
-        totalTasks: tasksCount,
+        totalTasks: requiredForDay,
       });
     }
 
     return days;
-  }, [challenge, dailyChecks, currentAppDate, tasksCount]);
+  }, [challenge, dailyChecks, currentAppDate, tasksCount, tasksAddedDates]);
 
   // Heatmap Summary Counters
   const heatmapSummary = useMemo(() => {
@@ -275,13 +307,13 @@ export default function ProgressPage() {
       else if (d.status === 'partial') partial++;
       else if (d.status === 'ahead') ahead++;
       else if (d.status === 'today') {
-        if (tasksCount > 0 && d.checksCount >= tasksCount) done++;
+        if (d.totalTasks > 0 && d.checksCount >= d.totalTasks) done++;
         else partial++;
       }
     });
 
     return { done, partial, daysToGo: ahead };
-  }, [heatmapDays, tasksCount]);
+  }, [heatmapDays]);
 
   // Weekly Recap calculation
   const weeklyRecap = useMemo(() => {
@@ -297,7 +329,7 @@ export default function ProgressPage() {
 
       for (let i = weekStartDay; i <= weekEndDay; i++) {
         const d = heatmapDays[i - 1];
-        if (d && tasksCount > 0 && d.checksCount >= tasksCount) {
+        if (d && d.totalTasks > 0 && d.checksCount >= d.totalTasks) {
           fullyDoneCount++;
         } else {
           missedDayNumbers.push(i);
@@ -319,7 +351,7 @@ export default function ProgressPage() {
       let fullyDone = 0;
       for (let i = 1; i <= Math.max(1, dayNumber - 1); i++) {
         const d = heatmapDays[i - 1];
-        if (d && tasksCount > 0 && d.checksCount >= tasksCount) {
+        if (d && d.totalTasks > 0 && d.checksCount >= d.totalTasks) {
           fullyDone++;
         }
       }
@@ -329,7 +361,7 @@ export default function ProgressPage() {
         boldText: `${fullyDone} of ${Math.max(1, dayNumber - 1)} completed days fully done.`,
       };
     }
-  }, [challenge, dayNumber, heatmapDays, tasksCount]);
+  }, [challenge, dayNumber, heatmapDays]);
 
   if (loading) {
     return <ProgressSkeleton />;
@@ -479,28 +511,33 @@ export default function ProgressPage() {
 
                 {tasksList.length > 0 && selectedDay.status !== 'ahead' && (
                   <ul className="space-y-1.5">
-                    {tasksList.map((t) => {
-                      const done = checkedSet.has(t.id);
-                      return (
-                        <li
-                          key={t.id}
-                          className="flex items-center gap-2 text-xs text-ink"
-                        >
-                          <span
-                            className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
-                              done
-                                ? 'bg-accent text-white'
-                                : 'border border-[#CBD5E1] bg-white text-transparent'
-                            }`}
+                    {tasksList
+                      .filter(
+                        (t) =>
+                          (t.added_date || challenge.start_date) <= selectedDay.dateStr
+                      )
+                      .map((t) => {
+                        const done = checkedSet.has(t.id);
+                        return (
+                          <li
+                            key={t.id}
+                            className="flex items-center gap-2 text-xs text-ink"
                           >
-                            ✓
-                          </span>
-                          <span className={done ? 'font-medium' : 'text-ink-muted'}>
-                            {t.label}
-                          </span>
-                        </li>
-                      );
-                    })}
+                            <span
+                              className={`w-4 h-4 rounded-full flex items-center justify-center shrink-0 ${
+                                done
+                                  ? 'bg-accent text-white'
+                                  : 'border border-[#CBD5E1] bg-white text-transparent'
+                              }`}
+                            >
+                              ✓
+                            </span>
+                            <span className={done ? 'font-medium' : 'text-ink-muted'}>
+                              {t.label}
+                            </span>
+                          </li>
+                        );
+                      })}
                   </ul>
                 )}
               </div>
@@ -542,10 +579,6 @@ export default function ProgressPage() {
             </h3>
             <p className="mt-2 text-sm text-ink leading-snug">
               {weeklyRecap.boldText}
-            </p>
-            <p className="mt-2 text-xs text-ink-muted leading-relaxed">
-              Miss a day and a grace day is used automatically, so one slip never
-              resets your streak.
             </p>
           </div>
         )}

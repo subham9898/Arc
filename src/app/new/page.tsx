@@ -289,6 +289,7 @@ export default function NewChallengePage() {
           challenge_id: challengeData.id,
           label: t.label,
           position: idx,
+          added_date: startDateStr,
           remind_minutes: t.remindMinutes,
           remind_style: remindStyle,
           skip_if_done: skipIfDone,
@@ -296,7 +297,14 @@ export default function NewChallengePage() {
         };
       });
 
-      const { error: tasksError } = await supabase.from('tasks').insert(taskRows);
+      let { error: tasksError } = await supabase.from('tasks').insert(taskRows);
+
+      // Graceful fallback if added_date column migration hasn't been run yet
+      if (tasksError && tasksError.message.includes('added_date')) {
+        const fallbackRows = taskRows.map(({ added_date: _ad, ...rest }) => rest);
+        const fallbackRes = await supabase.from('tasks').insert(fallbackRows);
+        tasksError = fallbackRes.error;
+      }
 
       if (tasksError) {
         throw new Error(tasksError.message);
@@ -604,25 +612,8 @@ export default function NewChallengePage() {
             </div>
           </div>
 
-          {/* Lock note matching screenshot 2 */}
-          <div className="flex items-start gap-2.5 pt-1 text-[13px] text-ink-muted leading-snug">
-            <svg
-              className="w-4 h-4 text-ink-muted shrink-0 mt-0.5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-            >
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-              <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-            </svg>
-            <p>
-              Tasks lock when Day 1 starts. Reminder times can still change.
-            </p>
-          </div>
-
           {/* Start Challenge CTA Button */}
-          <div className="pt-4">
+          <div className="pt-2">
             <button
               type="submit"
               disabled={loading}
@@ -667,9 +658,6 @@ export default function NewChallengePage() {
             <h3 className="font-heading font-bold text-lg text-ink">
               Reminder time
             </h3>
-            <p className="text-xs text-ink-muted mt-1">
-              Select what time to receive daily reminder
-            </p>
 
             <div className="mt-4">
               <input

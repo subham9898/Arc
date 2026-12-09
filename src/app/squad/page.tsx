@@ -573,15 +573,12 @@ export default function SquadPage() {
           )}
         </div>
 
-        {/* Subheadings (wrapped nicely) */}
+        {/* Rank Headline */}
         {rankHeadline && (
           <p className="mt-1 text-sm sm:text-[15px] font-medium text-ink leading-snug break-words">
             {rankHeadline}
           </p>
         )}
-        <p className="mt-0.5 text-xs text-ink-muted leading-relaxed">
-          Tap any friend to view their brief stats. Ranked by tasks done fairly.
-        </p>
 
         {/* Toast / Action Error alerts */}
         {toastMsg && (
@@ -640,7 +637,6 @@ export default function SquadPage() {
 
             <EmptyState
               title="No squad yet"
-              description="A squad is a small group of up to 8 friends. Compare daily consistency, nudge each other, and stay accountable."
               actionText="Create squad & copy invite link"
               onAction={handleCopyInviteLink}
             />
@@ -880,20 +876,6 @@ export default function SquadPage() {
                   </button>
                 </form>
               )}
-
-              <div className="flex items-center gap-2 pt-1 text-xs text-ink-muted justify-center text-center">
-                <svg
-                  className="w-3.5 h-3.5 text-ink-muted shrink-0"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                >
-                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
-                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
-                </svg>
-                <p>Friends see your completion %, never your task names.</p>
-              </div>
             </div>
           </>
         )}
@@ -1024,10 +1006,6 @@ export default function SquadPage() {
                 Close
               </button>
             </div>
-
-            <p className="text-[11px] text-ink-muted text-center">
-              Private by design — personal task names stay hidden.
-            </p>
           </div>
         </div>
       )}
