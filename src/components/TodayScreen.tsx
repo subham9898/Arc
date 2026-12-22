@@ -37,6 +37,7 @@ import {
   isCacheFresh,
   updateTodayChecksInCache,
   updateTodayTasksOrderInCache,
+  updateTodayTaskLabelInCache,
   addTaskToTodayCache,
   clearAllAppCaches,
 } from '@/lib/appCache';
@@ -100,6 +101,9 @@ export const TodayScreen: React.FC = () => {
   const [isReordering, setIsReordering] = useState<boolean>(false);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [savingOrder, setSavingOrder] = useState<boolean>(false);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editingTaskValue, setEditingTaskValue] = useState<string>('');
+  const [savingTaskLabel, setSavingTaskLabel] = useState<boolean>(false);
 
   // Mid-challenge add task state (adding allowed, removing remains locked)
   const [isAddingTask, setIsAddingTask] = useState<boolean>(false);
@@ -808,6 +812,75 @@ export const TodayScreen: React.FC = () => {
     }
   }, [loading, tasks, activeCheckedSet]);
 
+  // Rename existing task during active challenge
+  const handleSaveTaskLabel = async (taskId: string) => {
+    if (!challenge) return;
+    const trimmed = editingTaskValue.trim();
+    if (!trimmed) {
+      setActionError('Task name cannot be empty.');
+      return;
+    }
+
+    const existing = tasks.find((t) => t.id === taskId);
+    if (!existing || existing.label === trimmed) {
+      setEditingTaskId(null);
+      return;
+    }
+
+    if (!navigator.onLine) {
+      setActionError('Reconnect before saving task edits permanently.');
+      return;
+    }
+
+    setActionError(null);
+    setSavingTaskLabel(true);
+    const previousTasks = tasks;
+    const updatedTasks = tasks.map((t) => (t.id === taskId ? { ...t, label: trimmed } : t));
+    setTasks(updatedTasks);
+
+    try {
+      const { error: rpcErr } = await supabase.rpc('rename_challenge_task', {
+        p_task_id: taskId,
+        p_label: trimmed,
+      });
+
+      if (rpcErr) {
+        const msgLower = rpcErr.message.toLowerCase();
+        if (
+          rpcErr.code === '42883' ||
+          rpcErr.code === 'PGRST202' ||
+          msgLower.includes('could not find the function') ||
+          msgLower.includes('does not exist')
+        ) {
+          const { error: updErr } = await supabase
+            .from('tasks')
+            .update({ label: trimmed })
+            .eq('id', taskId);
+          if (updErr) throw updErr;
+        } else {
+          throw rpcErr;
+        }
+      }
+
+      updateTodayTaskLabelInCache(taskId, trimmed);
+      setEditingTaskId(null);
+      setSyncedNotice('Task updated.');
+    } catch (err: unknown) {
+      console.error('Rename task failed:', err);
+      setTasks(previousTasks);
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.toLowerCase().includes('locked')) {
+        setActionError(
+          'Database trigger still blocks editing task names. Run supabase/migrations/20261222010000_task_edit_donts_and_analysis.sql in Supabase SQL Editor.'
+        );
+      } else {
+        setActionError(msg || 'Could not update task name. Please try again.');
+      }
+    } finally {
+      setSavingTaskLabel(false);
+    }
+  };
+
   // Task reordering handler (drag or Up/Down buttons)
   const handleMoveTask = async (fromIndex: number, toIndex: number) => {
     if (
@@ -1137,10 +1210,13 @@ export const TodayScreen: React.FC = () => {
                 <span className="text-[11px] font-bold text-accent">· {resistedTodayCount}</span>
               )}
             </button>
-            {tasks.length > 1 && (
+            {tasks.length > 0 && (
               <button
                 type="button"
-                onClick={() => setIsReordering((prev) => !prev)}
+                onClick={() => {
+                  setIsReordering((prev) => !prev);
+                  setEditingTaskId(null);
+                }}
                 aria-pressed={isReordering}
                 className={`px-3 py-1 rounded-full text-xs font-semibold transition-all min-h-[34px] flex items-center gap-1 ${
                   isReordering
@@ -1148,7 +1224,13 @@ export const TodayScreen: React.FC = () => {
                     : 'bg-white border border-[#E2E8F0] text-ink-muted hover:text-ink shadow-2xs'
                 }`}
               >
-                {isReordering ? (savingOrder ? 'Saving...' : 'Done ordering') : 'Reorder'}
+                {isReordering
+                  ? savingOrder || savingTaskLabel
+                    ? 'Saving...'
+                    : 'Done'
+                  : tasks.length > 1
+                  ? 'Reorder / Edit'
+                  : 'Edit'}
               </button>
             )}
           </div>
@@ -1594,82 +1676,154 @@ export const TodayScreen: React.FC = () => {
             };
 
             if (isReordering) {
-              return visibleTasks.map((task, idx) => (
-                <div
-                  key={task.id}
-                  draggable
-                  onDragStart={() => setDragIndex(idx)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={() => {
-                    if (dragIndex !== null && dragIndex !== idx) {
-                      handleMoveTask(dragIndex, idx);
-                    }
-                    setDragIndex(null);
-                  }}
-                  onDragEnd={() => setDragIndex(null)}
-                  className={`bg-white rounded-[20px] border border-[#E2E8F0] px-3.5 py-3 flex items-center justify-between gap-2 min-h-[60px] shadow-[0_4px_18px_-6px_rgba(15,27,45,0.06)] transition-all ${
-                    dragIndex === idx ? 'opacity-60 scale-[0.99] border-accent' : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <span
-                      aria-hidden="true"
-                      className="text-ink-muted cursor-grab active:cursor-grabbing px-1 select-none"
-                    >
-                      <svg className="w-4 h-4 fill-current" viewBox="0 0 16 16">
-                        <circle cx="5" cy="4" r="1.3" />
-                        <circle cx="11" cy="4" r="1.3" />
-                        <circle cx="5" cy="8" r="1.3" />
-                        <circle cx="11" cy="8" r="1.3" />
-                        <circle cx="5" cy="12" r="1.3" />
-                        <circle cx="11" cy="12" r="1.3" />
-                      </svg>
-                    </span>
-                    <span className="text-sm sm:text-base font-medium text-ink break-words">
-                      {task.label}
-                    </span>
-                  </div>
+              return visibleTasks.map((task, idx) => {
+                const isEditingRow = editingTaskId === task.id;
+                return (
+                  <div
+                    key={task.id}
+                    draggable={!isEditingRow && visibleTasks.length > 1}
+                    onDragStart={() => !isEditingRow && setDragIndex(idx)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (!isEditingRow && dragIndex !== null && dragIndex !== idx) {
+                        handleMoveTask(dragIndex, idx);
+                      }
+                      setDragIndex(null);
+                    }}
+                    onDragEnd={() => setDragIndex(null)}
+                    className={`bg-white rounded-[20px] border border-[#E2E8F0] px-3.5 py-3 flex items-center justify-between gap-2 min-h-[60px] shadow-[0_4px_18px_-6px_rgba(15,27,45,0.06)] transition-all ${
+                      dragIndex === idx ? 'opacity-60 scale-[0.99] border-accent' : ''
+                    }`}
+                  >
+                    {isEditingRow ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          handleSaveTaskLabel(task.id);
+                        }}
+                        className="flex items-center gap-2 w-full"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          maxLength={80}
+                          value={editingTaskValue}
+                          onChange={(e) => setEditingTaskValue(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setEditingTaskId(null);
+                            }
+                          }}
+                          aria-label={`Edit ${task.label}`}
+                          className="flex-1 min-w-0 h-[44px] px-3 rounded-xl bg-frost border border-[#CBD5E1] text-sm text-ink focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={savingTaskLabel || !editingTaskValue.trim()}
+                          className="h-[44px] px-3.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 min-h-touch shrink-0"
+                        >
+                          {savingTaskLabel ? 'Saving' : 'Save'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingTaskId(null)}
+                          className="h-[44px] px-2 text-xs font-semibold text-ink-muted hover:text-ink min-h-touch shrink-0"
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                    ) : (
+                      <>
+                        <div className="flex items-center gap-3 min-w-0 flex-1">
+                          {visibleTasks.length > 1 && (
+                            <span
+                              aria-hidden="true"
+                              className="text-ink-muted cursor-grab active:cursor-grabbing px-1 select-none"
+                            >
+                              <svg className="w-4 h-4 fill-current" viewBox="0 0 16 16">
+                                <circle cx="5" cy="4" r="1.3" />
+                                <circle cx="11" cy="4" r="1.3" />
+                                <circle cx="5" cy="8" r="1.3" />
+                                <circle cx="11" cy="8" r="1.3" />
+                                <circle cx="5" cy="12" r="1.3" />
+                                <circle cx="11" cy="12" r="1.3" />
+                              </svg>
+                            </span>
+                          )}
+                          <span className="text-sm sm:text-base font-medium text-ink break-words">
+                            {task.label}
+                          </span>
+                        </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      disabled={idx === 0 || savingOrder}
-                      onClick={() => handleMoveTask(idx, idx - 1)}
-                      aria-label={`Move ${task.label} up`}
-                      className="w-10 h-11 rounded-xl border border-[#E2E8F0] bg-frost hover:bg-slate-200/70 text-ink flex items-center justify-center disabled:opacity-30 transition-colors"
-                    >
-                      <svg
-                        className="w-4 h-4 stroke-current"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <polyline points="18 15 12 9 6 15" />
-                      </svg>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={idx === tasks.length - 1 || savingOrder}
-                      onClick={() => handleMoveTask(idx, idx + 1)}
-                      aria-label={`Move ${task.label} down`}
-                      className="w-10 h-11 rounded-xl border border-[#E2E8F0] bg-frost hover:bg-slate-200/70 text-ink flex items-center justify-center disabled:opacity-30 transition-colors"
-                    >
-                      <svg
-                        className="w-4 h-4 stroke-current"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        strokeWidth="2.4"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <polyline points="6 9 12 15 18 9" />
-                      </svg>
-                    </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingTaskId(task.id);
+                              setEditingTaskValue(task.label);
+                            }}
+                            aria-label={`Edit ${task.label}`}
+                            className="w-10 h-11 rounded-xl border border-[#E2E8F0] bg-frost hover:bg-slate-200/70 text-ink flex items-center justify-center transition-colors"
+                          >
+                            <svg
+                              className="w-4 h-4 stroke-current"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              strokeWidth="2.1"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <path d="M12 20h9" />
+                              <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                            </svg>
+                          </button>
+
+                          {visibleTasks.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={idx === 0 || savingOrder}
+                                onClick={() => handleMoveTask(idx, idx - 1)}
+                                aria-label={`Move ${task.label} up`}
+                                className="w-10 h-11 rounded-xl border border-[#E2E8F0] bg-frost hover:bg-slate-200/70 text-ink flex items-center justify-center disabled:opacity-30 transition-colors"
+                              >
+                                <svg
+                                  className="w-4 h-4 stroke-current"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  strokeWidth="2.4"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                >
+                                  <polyline points="18 15 12 9 6 15" />
+                                </svg>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={idx === tasks.length - 1 || savingOrder}
+                                onClick={() => handleMoveTask(idx, idx + 1)}
+                                aria-label={`Move ${task.label} down`}
+                                className="w-10 h-11 rounded-xl border border-[#E2E8F0] bg-frost hover:bg-slate-200/70 text-ink flex items-center justify-center disabled:opacity-30 transition-colors"
+                              >
+                                <svg
+                                  className="w-4 h-4 stroke-current"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  strokeWidth="2.4"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                >
+                                  <polyline points="6 9 12 15 18 9" />
+                                </svg>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
-                </div>
-              ));
+                );
+              });
             }
 
             if (!hasMultiplePhases || phaseView === 'all') {

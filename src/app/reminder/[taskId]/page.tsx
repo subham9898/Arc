@@ -9,7 +9,11 @@ import {
   scheduleNativeTaskAlarm,
   cancelNativeTaskAlarm,
 } from '@/lib/nativeAlarms';
-import { getCachedAuthUser, updateTodayTaskReminderInCache } from '@/lib/appCache';
+import {
+  getCachedAuthUser,
+  updateTodayTaskReminderInCache,
+  updateTodayTaskLabelInCache,
+} from '@/lib/appCache';
 import { subscribeUserToWebPush } from '@/lib/webPushClient';
 
 function ReminderEditor() {
@@ -24,6 +28,7 @@ function ReminderEditor() {
 
   const [loading, setLoading] = useState(!isDraft);
   const [taskLabel, setTaskLabel] = useState('Workout 45 min');
+  const [initialTaskLabel, setInitialTaskLabel] = useState('Workout 45 min');
   const [challengeLength, setChallengeLength] = useState(60);
 
   // Form values
@@ -93,6 +98,7 @@ function ReminderEditor() {
         }
 
         setTaskLabel(task.label);
+        setInitialTaskLabel(task.label);
         if (task.remind_minutes !== null && task.remind_minutes !== undefined) {
           setRemindMinutes(task.remind_minutes);
         }
@@ -163,8 +169,40 @@ function ReminderEditor() {
     }
 
     try {
+      const trimmedLabel = taskLabel.trim();
+      if (!trimmedLabel) {
+        setErrorMessage('Task name cannot be empty.');
+        setSaving(false);
+        return;
+      }
+
       const trimmedPlace = place.trim() || null;
       const trimmedFloor = minFloor.trim() || null;
+
+      if (trimmedLabel !== initialTaskLabel) {
+        const { error: renameRpcErr } = await supabase.rpc('rename_challenge_task', {
+          p_task_id: taskId,
+          p_label: trimmedLabel,
+        });
+        if (renameRpcErr) {
+          const msgLower = renameRpcErr.message.toLowerCase();
+          if (
+            renameRpcErr.code === '42883' ||
+            renameRpcErr.code === 'PGRST202' ||
+            msgLower.includes('could not find the function') ||
+            msgLower.includes('does not exist')
+          ) {
+            const { error: labelUpdErr } = await supabase
+              .from('tasks')
+              .update({ label: trimmedLabel })
+              .eq('id', taskId);
+            if (labelUpdErr) throw labelUpdErr;
+          } else {
+            throw renameRpcErr;
+          }
+        }
+        updateTodayTaskLabelInCache(taskId, trimmedLabel);
+      }
 
       // 1. Save reminder + focus settings
       let { error } = await supabase
@@ -300,13 +338,28 @@ function ReminderEditor() {
           </button>
         </div>
 
-        {/* Title & Task Subtitle */}
+        {/* Title & Editable Task Name */}
         <h1 className="font-heading font-bold text-[34px] tracking-tight text-ink">
-          Reminder
+          Task & Reminder
         </h1>
-        <p className="mt-0.5 text-base text-ink-muted truncate">
-          {taskLabel}
-        </p>
+        {isDraft ? (
+          <p className="mt-0.5 text-base text-ink-muted truncate">{taskLabel}</p>
+        ) : (
+          <div className="mt-2">
+            <label htmlFor="editTaskLabelInput" className="sr-only">
+              Task name
+            </label>
+            <input
+              id="editTaskLabelInput"
+              type="text"
+              maxLength={80}
+              value={taskLabel}
+              onChange={(e) => setTaskLabel(e.target.value)}
+              placeholder="Task name"
+              className="w-full h-[44px] px-3.5 rounded-xl bg-white border border-card-border text-sm sm:text-base font-medium text-ink focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+            />
+          </div>
+        )}
 
         {/* Error Notification */}
         {errorMessage && (

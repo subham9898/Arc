@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --experimental-strip-types --test src/lib/challengeLogic.test.ts",
+    "test": "node --experimental-strip-types --test src/lib/challengeLogic.test.ts src/lib/arcAnalysis.test.ts",
     "cap:sync": "cap sync",
     "cap:android": "cap open android",
     "cap:ios": "cap open ios"

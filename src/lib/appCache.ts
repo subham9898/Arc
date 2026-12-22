@@ -87,9 +87,17 @@ export interface SquadCachePayload {
 
 export interface ProgressCachePayload {
   userId: string;
-  challenge: CachedChallengeData;
+  challenge: CachedChallengeData & { analysis_downloaded_at?: string | null };
   tasksCount: number;
-  tasksList?: Array<{ id: string; label: string; added_date?: string | null }>;
+  tasksList?: Array<{
+    id: string;
+    label: string;
+    added_date?: string | null;
+    phase?: string | null;
+    place?: string | null;
+    min_floor?: string | null;
+    is_first_win?: boolean;
+  }>;
   dailyChecks: Record<string, number>;
   checkedTaskIdsByDate?: Record<string, string[]>;
   timezone: string;
@@ -336,6 +344,26 @@ export function updateTodayTasksOrderInCache(tasks: CachedTaskItem[]): void {
     ...existing,
     tasks,
   });
+}
+
+export function updateTodayTaskLabelInCache(taskId: string, newLabel: string): void {
+  const existing = getTodayCache();
+  if (existing) {
+    setTodayCache({
+      ...existing,
+      tasks: existing.tasks.map((t) => (t.id === taskId ? { ...t, label: newLabel } : t)),
+    });
+  }
+
+  const existingProgress = getProgressCache();
+  if (existingProgress && existingProgress.tasksList) {
+    setProgressCache({
+      ...existingProgress,
+      tasksList: existingProgress.tasksList.map((t) =>
+        t.id === taskId ? { ...t, label: newLabel } : t
+      ),
+    });
+  }
 }
 
 export function addTaskToTodayCache(newTask: CachedTaskItem): void {
