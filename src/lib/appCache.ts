@@ -21,6 +21,10 @@ export interface CachedTaskItem {
   remind_minutes: number | null;
   remind_style: string;
   added_date?: string | null;
+  phase?: 'morning' | 'day' | 'night';
+  place?: string | null;
+  min_floor?: string | null;
+  is_first_win?: boolean;
 }
 
 export interface CachedChallengeData {
@@ -38,6 +42,10 @@ export interface TodayCachePayload {
   avatarUrl?: string | null;
   timezone: string;
   rolloverHour: number;
+  sleepHour?: number;
+  wakeWindowStart?: number;
+  wakeWindowEnd?: number;
+  sosRedirect?: string;
   squadId: string | null;
   challenge: CachedChallengeData;
   tasks: CachedTaskItem[];
@@ -300,12 +308,20 @@ export function updateTodayChecksInCache(
 export function updateTodayTaskReminderInCache(
   taskId: string,
   remindMinutes: number | null,
-  remindStyle: string
+  remindStyle: string,
+  extraMeta?: Partial<Pick<CachedTaskItem, 'phase' | 'place' | 'min_floor' | 'is_first_win'>>
 ): void {
   const existing = getTodayCache();
   if (!existing) return;
   const updatedTasks = existing.tasks.map((t) =>
-    t.id === taskId ? { ...t, remind_minutes: remindMinutes, remind_style: remindStyle } : t
+    t.id === taskId
+      ? {
+          ...t,
+          remind_minutes: remindMinutes,
+          remind_style: remindStyle,
+          ...(extraMeta || {}),
+        }
+      : t
   );
   setTodayCache({
     ...existing,

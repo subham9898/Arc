@@ -9,6 +9,9 @@ import {
   calculateTasksDonePercent,
   getGraceShieldStatus,
   getChallengeLifecycleStatus,
+  getCurrentTimePhase,
+  getSleepGateStatus,
+  getWakeWindowStatus,
 } from './challengeLogic.ts';
 
 test('Day rollover rule: before rollover hour belongs to previous day', () => {
@@ -237,4 +240,38 @@ test('Mid-challenge added task: preserves past days streak, grace days, and done
 
   // 9 due total (2+2+2+3), 9 completed -> 100%
   assert.strictEqual(pct, 100);
+});
+
+test('Time phase, sleep gate, and wake window status', () => {
+  assert.strictEqual(getCurrentTimePhase(new Date('2026-12-01T05:00:00Z'), 4, 'UTC'), 'morning');
+  assert.strictEqual(getCurrentTimePhase(new Date('2026-12-01T14:00:00Z'), 4, 'UTC'), 'day');
+  assert.strictEqual(getCurrentTimePhase(new Date('2026-12-01T21:30:00Z'), 4, 'UTC'), 'night');
+
+  const windDown = getSleepGateStatus({
+    now: new Date('2026-12-01T21:30:00Z'),
+    sleepHour: 22,
+    rolloverHour: 4,
+    timeZone: 'UTC',
+  });
+  assert.strictEqual(windDown.isWindDown, true);
+  assert.strictEqual(windDown.isLightsOut, false);
+  assert.strictEqual(windDown.minutesUntilSleep, 30);
+
+  const lightsOut = getSleepGateStatus({
+    now: new Date('2026-12-01T22:15:00Z'),
+    sleepHour: 22,
+    rolloverHour: 4,
+    timeZone: 'UTC',
+  });
+  assert.strictEqual(lightsOut.isLightsOut, true);
+  assert.strictEqual(lightsOut.sleepLabel, '10:00 PM');
+
+  assert.strictEqual(
+    getWakeWindowStatus({ now: new Date('2026-12-01T04:45:00Z'), timeZone: 'UTC' }),
+    'on_time'
+  );
+  assert.strictEqual(
+    getWakeWindowStatus({ now: new Date('2026-12-01T06:30:00Z'), timeZone: 'UTC' }),
+    'late'
+  );
 });

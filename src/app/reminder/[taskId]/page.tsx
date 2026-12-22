@@ -31,6 +31,10 @@ function ReminderEditor() {
   const [remindStyle, setRemindStyle] = useState<'notification' | 'alarm'>('notification');
   const [skipIfDone, setSkipIfDone] = useState<boolean>(true);
   const [followUp, setFollowUp] = useState<boolean>(true);
+  const [phase, setPhase] = useState<'morning' | 'day' | 'night'>('day');
+  const [place, setPlace] = useState<string>('');
+  const [minFloor, setMinFloor] = useState<string>('');
+  const [isFirstWin, setIsFirstWin] = useState<boolean>(false);
 
   // Modal for "See how it looks"
   const [showPreviewModal, setShowPreviewModal] = useState<boolean>(false);
@@ -52,13 +56,39 @@ function ReminderEditor() {
       }
 
       try {
-        const { data: task, error } = await supabase
+        const initialRes = await supabase
           .from('tasks')
-          .select('id, label, remind_minutes, remind_style, skip_if_done, follow_up, challenges(length_days)')
+          .select('id, label, remind_minutes, remind_style, skip_if_done, follow_up, phase, place, min_floor, is_first_win, challenges(length_days)')
           .eq('id', taskId)
           .single();
 
-        if (error || !task) {
+        interface LoadedTask {
+          id: string;
+          label: string;
+          remind_minutes: number | null;
+          remind_style: string | null;
+          skip_if_done: boolean | null;
+          follow_up: boolean | null;
+          phase?: 'morning' | 'day' | 'night' | null;
+          place?: string | null;
+          min_floor?: string | null;
+          is_first_win?: boolean | null;
+          challenges: { length_days: number } | { length_days: number }[] | null;
+        }
+
+        let task: LoadedTask | null = initialRes.data as LoadedTask | null;
+
+        if (initialRes.error) {
+          const fallbackRes = await supabase
+            .from('tasks')
+            .select('id, label, remind_minutes, remind_style, skip_if_done, follow_up, challenges(length_days)')
+            .eq('id', taskId)
+            .single();
+          if (fallbackRes.error || !fallbackRes.data) {
+            throw new Error('Task not found');
+          }
+          task = fallbackRes.data as unknown as LoadedTask;
+        } else if (!task) {
           throw new Error('Task not found');
         }
 
@@ -69,6 +99,12 @@ function ReminderEditor() {
         setRemindStyle((task.remind_style as 'notification' | 'alarm') || 'notification');
         setSkipIfDone(task.skip_if_done ?? true);
         setFollowUp(task.follow_up ?? true);
+        if (task.phase === 'morning' || task.phase === 'day' || task.phase === 'night') {
+          setPhase(task.phase);
+        }
+        setPlace(task.place || '');
+        setMinFloor(task.min_floor || '');
+        setIsFirstWin(Boolean(task.is_first_win));
 
         const ch = Array.isArray(task.challenges) ? task.challenges[0] : task.challenges;
         if (ch?.length_days) {
@@ -127,16 +163,36 @@ function ReminderEditor() {
     }
 
     try {
-      // 1. Save reminder settings first
-      const { error } = await supabase
+      const trimmedPlace = place.trim() || null;
+      const trimmedFloor = minFloor.trim() || null;
+
+      // 1. Save reminder + focus settings
+      let { error } = await supabase
         .from('tasks')
         .update({
           remind_minutes: remindMinutes,
           remind_style: remindStyle,
           skip_if_done: skipIfDone,
           follow_up: followUp,
+          phase,
+          place: trimmedPlace,
+          min_floor: trimmedFloor,
+          is_first_win: isFirstWin,
         })
         .eq('id', taskId);
+
+      if (error && (error.message.includes('phase') || error.message.includes('place'))) {
+        const fallbackRes = await supabase
+          .from('tasks')
+          .update({
+            remind_minutes: remindMinutes,
+            remind_style: remindStyle,
+            skip_if_done: skipIfDone,
+            follow_up: followUp,
+          })
+          .eq('id', taskId);
+        error = fallbackRes.error;
+      }
 
       if (error) throw error;
 
@@ -158,7 +214,12 @@ function ReminderEditor() {
         }
       }
 
-      updateTodayTaskReminderInCache(taskId, remindMinutes, remindStyle);
+      updateTodayTaskReminderInCache(taskId, remindMinutes, remindStyle, {
+        phase,
+        place: trimmedPlace,
+        min_floor: trimmedFloor,
+        is_first_win: isFirstWin,
+      });
       router.push('/today');
       router.refresh();
     } catch (err: unknown) {
@@ -389,6 +450,124 @@ function ReminderEditor() {
             </button>
           </div>
         </div>
+
+        {/* Task Phase, First Win, Floor & Place (for saved tasks) */}
+        {!isDraft && (
+          <div className="mt-5 bg-white rounded-[16px] border border-card-border p-4 shadow-2xs space-y-4">
+            {/* Time Block */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label className="text-xs font-semibold text-ink-muted">
+                  Time block
+                </label>
+                {phase !== 'night' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhase('night');
+                      if (remindMinutes < 18 * 60) setRemindMinutes(19 * 60 + 30);
+                    }}
+                    className="text-xs font-semibold text-accent hover:underline"
+                  >
+                    Move to evening (7:30 PM)
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(['morning', 'day', 'night'] as const).map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setPhase(p)}
+                    className={`h-[44px] rounded-xl text-xs font-semibold capitalize transition-all min-h-touch ${
+                      phase === p
+                        ? 'bg-ink text-white'
+                        : 'bg-frost border border-[#CBD5E1] text-ink hover:bg-slate-100'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Pin as First Win */}
+            <div className="flex items-center justify-between gap-3 pt-1 border-t border-[#F1F5F9]">
+              <p className="text-sm font-semibold text-ink">
+                Pin as first task
+              </p>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={isFirstWin}
+                onClick={() => setIsFirstWin(!isFirstWin)}
+                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
+                  isFirstWin ? 'bg-accent' : 'bg-slate-300'
+                }`}
+              >
+                <span
+                  className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
+                    isFirstWin ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {/* Minimum Floor */}
+            <div>
+              <label
+                htmlFor="task-min-floor"
+                className="block text-xs font-semibold text-ink-muted mb-1"
+              >
+                Minimum floor (optional)
+              </label>
+              <input
+                id="task-min-floor"
+                type="text"
+                value={minFloor}
+                onChange={(e) => setMinFloor(e.target.value)}
+                maxLength={40}
+                placeholder="e.g. 2 pages, 1 mala"
+                className="w-full h-[44px] px-3 rounded-xl bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent outline-none"
+              />
+            </div>
+
+            {/* Place Anchor */}
+            <div>
+              <label
+                htmlFor="task-place"
+                className="block text-xs font-semibold text-ink-muted mb-1.5"
+              >
+                Place (optional)
+              </label>
+              <div className="flex items-center gap-1.5 flex-wrap mb-2">
+                {['HR office', 'Home', 'Gym'].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setPlace(place === preset ? '' : preset)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors min-h-[34px] ${
+                      place === preset
+                        ? 'bg-accent text-white'
+                        : 'bg-frost border border-[#CBD5E1] text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+              <input
+                id="task-place"
+                type="text"
+                value={place}
+                onChange={(e) => setPlace(e.target.value)}
+                maxLength={32}
+                placeholder="e.g. HR office"
+                className="w-full h-[44px] px-3 rounded-xl bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent outline-none"
+              />
+            </div>
+          </div>
+        )}
 
         {/* Link: See how it looks > */}
         <div className="mt-4">

@@ -19,6 +19,10 @@ import {
   calculateStreakAndGraceDays,
   getGraceShieldStatus,
   getChallengeLifecycleStatus,
+  getCurrentTimePhase,
+  getSleepGateStatus,
+  getWakeWindowStatus,
+  type TaskPhase,
 } from '@/lib/challengeLogic';
 import {
   loadTodayFromCache,
@@ -42,6 +46,7 @@ import {
   scheduleGraceShieldAlert,
   cancelGraceShieldAlert,
 } from '@/lib/nativeAlarms';
+import { UrgeSosModal } from '@/components/UrgeSosModal';
 
 interface TaskItem {
   id: string;
@@ -50,7 +55,18 @@ interface TaskItem {
   remind_minutes: number | null;
   remind_style: string;
   added_date?: string | null;
+  phase?: TaskPhase;
+  place?: string | null;
+  min_floor?: string | null;
+  is_first_win?: boolean;
 }
+
+const PHASE_ORDER: TaskPhase[] = ['morning', 'day', 'night'];
+const PHASE_LABELS: Record<TaskPhase, string> = {
+  morning: 'Morning',
+  day: 'Day',
+  night: 'Night',
+};
 
 interface ChallengeData {
   id: string;
@@ -88,7 +104,23 @@ export const TodayScreen: React.FC = () => {
   // Mid-challenge add task state (adding allowed, removing remains locked)
   const [isAddingTask, setIsAddingTask] = useState<boolean>(false);
   const [newTaskLabel, setNewTaskLabel] = useState<string>('');
+  const [newTaskPhase, setNewTaskPhase] = useState<TaskPhase>('day');
   const [addingTaskSaving, setAddingTaskSaving] = useState<boolean>(false);
+
+  // Willpower & daily focus state
+  const [sleepHour, setSleepHour] = useState<number>(22);
+  const [wakeWindowStart, setWakeWindowStart] = useState<number>(240);
+  const [wakeWindowEnd, setWakeWindowEnd] = useState<number>(315);
+  const [sosRedirect, setSosRedirect] = useState<string>('10 pushups & cold water');
+  const [sosModalOpen, setSosModalOpen] = useState<boolean>(false);
+  const [resistedTodayCount, setResistedTodayCount] = useState<number>(0);
+  const [phaseView, setPhaseView] = useState<'now' | 'all'>('now');
+  const [expandedPhases, setExpandedPhases] = useState<Record<TaskPhase, boolean>>({
+    morning: false,
+    day: false,
+    night: false,
+  });
+  const [selectedPlace, setSelectedPlace] = useState<string>('all');
   
   const [rolloverHour, setRolloverHour] = useState<number>(4);
   const [userTimezone, setUserTimezone] = useState<string>('UTC');
@@ -146,6 +178,10 @@ export const TodayScreen: React.FC = () => {
       setAvatarUrl(swrCached.avatarUrl || null);
       setUserTimezone(swrCached.timezone);
       setRolloverHour(swrCached.rolloverHour);
+      setSleepHour(swrCached.sleepHour ?? 22);
+      setWakeWindowStart(swrCached.wakeWindowStart ?? 240);
+      setWakeWindowEnd(swrCached.wakeWindowEnd ?? 315);
+      setSosRedirect(swrCached.sosRedirect || '10 pushups & cold water');
       setSquadId(swrCached.squadId);
       setChallenge(swrCached.challenge);
       setTasks(swrCached.tasks);
@@ -196,10 +232,10 @@ export const TodayScreen: React.FC = () => {
             console.warn('Squad lookup note:', err);
           });
 
-        // Fetch profile and latest challenge in parallel (graceful fallback if avatar_url migration not run yet)
+        // Fetch profile and latest challenge in parallel (graceful fallback if migrations not run yet)
         const profileQuery = supabase
           .from('profiles')
-          .select('display_name, username, avatar_url, timezone, day_rollover_hour')
+          .select('display_name, username, avatar_url, timezone, day_rollover_hour, sleep_hour, wake_window_start, wake_window_end, sos_redirect')
           .eq('id', user.id)
           .maybeSingle();
 
@@ -219,15 +255,29 @@ export const TodayScreen: React.FC = () => {
           avatar_url?: string | null;
           timezone?: string | null;
           day_rollover_hour?: number | null;
+          sleep_hour?: number | null;
+          wake_window_start?: number | null;
+          wake_window_end?: number | null;
+          sos_redirect?: string | null;
         } | null = initialProfileRes.data;
 
-        if (initialProfileRes.error && initialProfileRes.error.message.includes('avatar_url')) {
-          const fallbackRes = await supabase
+        if (initialProfileRes.error) {
+          const fallbackWithAvatar = await supabase
             .from('profiles')
-            .select('display_name, username, timezone, day_rollover_hour')
+            .select('display_name, username, avatar_url, timezone, day_rollover_hour')
             .eq('id', user.id)
             .maybeSingle();
-          profileData = fallbackRes.data;
+
+          if (!fallbackWithAvatar.error) {
+            profileData = fallbackWithAvatar.data;
+          } else {
+            const fallbackBase = await supabase
+              .from('profiles')
+              .select('display_name, username, timezone, day_rollover_hour')
+              .eq('id', user.id)
+              .maybeSingle();
+            profileData = fallbackBase.data;
+          }
         }
 
         const tz =
@@ -242,10 +292,35 @@ export const TodayScreen: React.FC = () => {
           'Member';
         const resolvedAvatar = profileData?.avatar_url || null;
 
+        const sHour = profileData?.sleep_hour ?? 22;
+        const wStart = profileData?.wake_window_start ?? 240;
+        const wEnd = profileData?.wake_window_end ?? 315;
+        const redirectVal = profileData?.sos_redirect?.trim() || '10 pushups & cold water';
+
         setDisplayName(resolvedName);
         setAvatarUrl(resolvedAvatar);
         setUserTimezone(tz);
         setRolloverHour(rHour);
+        setSleepHour(sHour);
+        setWakeWindowStart(wStart);
+        setWakeWindowEnd(wEnd);
+        setSosRedirect(redirectVal);
+
+        // Fetch today's resisted urge count silently (table may not exist before migration)
+        const todayDateForLogs = getCurrentAppDate(new Date(), rHour, tz);
+        try {
+          const { count, error: logErr } = await supabase
+            .from('urge_logs')
+            .select('id', { count: 'exact', head: true })
+            .eq('user_id', user.id)
+            .eq('date', todayDateForLogs)
+            .eq('outcome', 'resisted');
+          if (!logErr && typeof count === 'number') {
+            setResistedTodayCount(count);
+          }
+        } catch {
+          // Non-fatal if urge_logs migration hasn't run yet
+        }
 
         if (challengeRes.error) {
           console.error('Challenge fetch error:', challengeRes.error.message);
@@ -260,11 +335,11 @@ export const TodayScreen: React.FC = () => {
         const activeChallenge = challenges[0];
         setChallenge(activeChallenge);
 
-        // Fetch tasks and checks in parallel (graceful fallback if added_date migration hasn't run yet)
+        // Fetch tasks and checks in parallel (graceful fallback if migrations haven't run yet)
         const [initialTaskRes, checkRes] = await Promise.all([
           supabase
             .from('tasks')
-            .select('id, label, position, remind_minutes, remind_style, added_date')
+            .select('id, label, position, remind_minutes, remind_style, added_date, phase, place, min_floor, is_first_win')
             .eq('challenge_id', activeChallenge.id)
             .order('position', { ascending: true }),
           supabase
@@ -276,18 +351,26 @@ export const TodayScreen: React.FC = () => {
 
         let currentTasks: TaskItem[] = (initialTaskRes.data as TaskItem[]) || [];
 
-        if (initialTaskRes.error && initialTaskRes.error.message.includes('added_date')) {
-          const fallbackTaskRes = await supabase
+        if (initialTaskRes.error) {
+          const fallbackAddedRes = await supabase
             .from('tasks')
-            .select('id, label, position, remind_minutes, remind_style')
+            .select('id, label, position, remind_minutes, remind_style, added_date')
             .eq('challenge_id', activeChallenge.id)
             .order('position', { ascending: true });
-          currentTasks = (fallbackTaskRes.data || []).map((t) => ({
-            ...(t as TaskItem),
-            added_date: activeChallenge.start_date,
-          }));
-        } else if (initialTaskRes.error) {
-          console.error('Tasks fetch error:', initialTaskRes.error.message);
+
+          if (!fallbackAddedRes.error) {
+            currentTasks = (fallbackAddedRes.data as TaskItem[]) || [];
+          } else {
+            const fallbackTaskRes = await supabase
+              .from('tasks')
+              .select('id, label, position, remind_minutes, remind_style')
+              .eq('challenge_id', activeChallenge.id)
+              .order('position', { ascending: true });
+            currentTasks = (fallbackTaskRes.data || []).map((t) => ({
+              ...(t as TaskItem),
+              added_date: activeChallenge.start_date,
+            }));
+          }
         }
 
         if (checkRes.error) {
@@ -322,6 +405,10 @@ export const TodayScreen: React.FC = () => {
           avatarUrl: resolvedAvatar,
           timezone: tz,
           rolloverHour: rHour,
+          sleepHour: sHour,
+          wakeWindowStart: wStart,
+          wakeWindowEnd: wEnd,
+          sosRedirect: redirectVal,
           squadId: resolvedSquadId,
           challenge: activeChallenge,
           tasks: currentTasks,
@@ -500,6 +587,73 @@ export const TodayScreen: React.FC = () => {
       dayNumber,
     });
   }, [rolloverHour, userTimezone, totalCount, doneCount, streakInfo.graceDaysRemaining, challenge, dayNumber]);
+
+  // Willpower & daily focus derived states
+  const currentPhase = useMemo(() => {
+    return getCurrentTimePhase(new Date(), rolloverHour, userTimezone);
+  }, [rolloverHour, userTimezone]);
+
+  const sleepGate = useMemo(() => {
+    return getSleepGateStatus({
+      now: new Date(),
+      sleepHour,
+      rolloverHour,
+      timeZone: userTimezone,
+    });
+  }, [sleepHour, rolloverHour, userTimezone]);
+
+  const wakeStatus = useMemo(() => {
+    return getWakeWindowStatus({
+      now: new Date(),
+      wakeStartMins: wakeWindowStart,
+      wakeEndMins: wakeWindowEnd,
+      timeZone: userTimezone,
+    });
+  }, [wakeWindowStart, wakeWindowEnd, userTimezone]);
+
+  const wakeTargetLabel = useMemo(() => {
+    const h = Math.floor(wakeWindowEnd / 60);
+    const m = wakeWindowEnd % 60;
+    const p = h >= 12 ? 'PM' : 'AM';
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    return `${h12}:${m < 10 ? `0${m}` : m} ${p}`;
+  }, [wakeWindowEnd]);
+
+  const isYesterdayComplete = useMemo(() => {
+    if (!challenge || tasks.length === 0 || dayNumber <= 1) return true;
+    const yesterdayReq = tasks.filter(
+      (t) => (t.added_date || challenge.start_date) <= yesterdayAppDate
+    ).length;
+    if (yesterdayReq === 0) return true;
+    return (checksByDate[yesterdayAppDate]?.size ?? 0) >= yesterdayReq;
+  }, [challenge, tasks, dayNumber, checksByDate, yesterdayAppDate]);
+
+  const distinctPlaces = useMemo(() => {
+    const placeSet = new Set<string>();
+    tasks.forEach((t) => {
+      const p = t.place?.trim();
+      if (p) placeSet.add(p);
+    });
+    return Array.from(placeSet);
+  }, [tasks]);
+
+  const hasMultiplePhases = useMemo(() => {
+    const phaseSet = new Set<TaskPhase>();
+    visibleTasks.forEach((t) => phaseSet.add(t.phase || 'day'));
+    return phaseSet.size > 1;
+  }, [visibleTasks]);
+
+  const sortedFilteredTasks = useMemo(() => {
+    const filtered = visibleTasks.filter(
+      (t) => selectedPlace === 'all' || (t.place?.trim() || '') === selectedPlace
+    );
+    return [...filtered].sort((a, b) => {
+      const aFirst = Boolean(a.is_first_win);
+      const bFirst = Boolean(b.is_first_win);
+      if (aFirst !== bFirst) return aFirst ? -1 : 1;
+      return a.position - b.position;
+    });
+  }, [visibleTasks, selectedPlace]);
 
   // Synchronize Grace Shield native alert
   useEffect(() => {
@@ -747,18 +901,46 @@ export const TodayScreen: React.FC = () => {
     setAddingTaskSaving(true);
 
     try {
-      const { data: rpcData, error: rpcError } = await supabase.rpc('add_challenge_task', {
+      let rpcData: unknown = null;
+      let rpcError: { code?: string; message: string } | null = null;
+
+      const fullRpcRes = await supabase.rpc('add_challenge_task', {
         p_challenge_id: challenge.id,
         p_label: trimmed,
         p_added_date: todayAppDate,
+        p_phase: newTaskPhase,
+        p_place: selectedPlace !== 'all' ? selectedPlace : null,
+        p_min_floor: null,
+        p_is_first_win: false,
       });
+
+      rpcData = fullRpcRes.data;
+      rpcError = fullRpcRes.error;
+
+      // Retry legacy 3-argument RPC if latest migration hasn't run yet
+      if (
+        rpcError &&
+        (rpcError.code === 'PGRST202' ||
+          rpcError.message.toLowerCase().includes('could not find the function'))
+      ) {
+        const legacyRpcRes = await supabase.rpc('add_challenge_task', {
+          p_challenge_id: challenge.id,
+          p_label: trimmed,
+          p_added_date: todayAppDate,
+        });
+        rpcData = legacyRpcRes.data;
+        rpcError = legacyRpcRes.error;
+      }
 
       let createdTask: TaskItem | null = null;
 
       if (!rpcError && rpcData) {
         const row = Array.isArray(rpcData) ? rpcData[0] : rpcData;
-        if (row?.id) {
-          createdTask = row as TaskItem;
+        if (row && typeof row === 'object' && 'id' in row) {
+          createdTask = {
+            ...(row as TaskItem),
+            phase: (row as TaskItem).phase || newTaskPhase,
+          };
         }
       } else if (rpcError) {
         const msgLower = rpcError.message.toLowerCase();
@@ -784,7 +966,11 @@ export const TodayScreen: React.FC = () => {
             .single();
 
           if (insErr) throw insErr;
-          createdTask = { ...(inserted as TaskItem), added_date: todayAppDate };
+          createdTask = {
+            ...(inserted as TaskItem),
+            added_date: todayAppDate,
+            phase: newTaskPhase,
+          };
         } else {
           throw rpcError;
         }
@@ -794,6 +980,7 @@ export const TodayScreen: React.FC = () => {
         setTasks((prev) => [...prev, createdTask!]);
         addTaskToTodayCache(createdTask);
         setNewTaskLabel('');
+        setNewTaskPhase(currentPhase);
         setIsAddingTask(false);
       }
     } catch (err: unknown) {
@@ -927,18 +1114,29 @@ export const TodayScreen: React.FC = () => {
           />
         </div>
 
-        {/* Status Line + Reorder Toggle */}
-        <div className="mt-2.5 flex items-center justify-between gap-2 text-xs sm:text-sm text-ink-muted">
+        {/* Status Line + Urge SOS & Reorder Toggles */}
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-ink-muted">
           <span className="min-w-0">
             {doneCount} of {totalCount} done
             {nextReminderText ? ` · Next reminder ${nextReminderText}` : ''}
           </span>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {viewDateMode === 'yesterday' && (
               <span className="text-xs font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full">
                 Backfilling yesterday
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => setSosModalOpen(true)}
+              aria-label="Open Urge SOS reset"
+              className="px-3 py-1 rounded-full text-xs font-semibold bg-white border border-[#E2E8F0] text-ink-muted hover:text-ink hover:border-slate-300 shadow-2xs transition-colors min-h-[34px] flex items-center gap-1"
+            >
+              <span>SOS</span>
+              {resistedTodayCount > 0 && (
+                <span className="text-[11px] font-bold text-accent">· {resistedTodayCount}</span>
+              )}
+            </button>
             {tasks.length > 1 && (
               <button
                 type="button"
@@ -955,6 +1153,68 @@ export const TodayScreen: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Phase View & Place Context Filter */}
+        {!isReordering && (hasMultiplePhases || distinctPlaces.length > 0) && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            {hasMultiplePhases && (
+              <div className="inline-flex rounded-full bg-white border border-[#E2E8F0] p-0.5 shadow-2xs">
+                <button
+                  type="button"
+                  onClick={() => setPhaseView('now')}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors min-h-[32px] ${
+                    phaseView === 'now'
+                      ? 'bg-ink text-white'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  Now
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPhaseView('all')}
+                  className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors min-h-[32px] ${
+                    phaseView === 'all'
+                      ? 'bg-ink text-white'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  All
+                </button>
+              </div>
+            )}
+
+            {distinctPlaces.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPlace('all')}
+                  className={`px-2.5 py-1 rounded-full text-xs font-semibold transition-colors min-h-[32px] ${
+                    selectedPlace === 'all'
+                      ? 'bg-accent-tint text-accent border border-accent/30'
+                      : 'bg-white border border-[#E2E8F0] text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  All places
+                </button>
+                {distinctPlaces.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setSelectedPlace(p)}
+                    className={`px-2.5 py-1 rounded-full text-xs font-semibold transition-colors min-h-[32px] ${
+                      selectedPlace === p
+                        ? 'bg-accent-tint text-accent border border-accent/30'
+                        : 'bg-white border border-[#E2E8F0] text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        )}
 
         {/* Backfill Selector */}
         {backfillAllowed && (
@@ -1085,6 +1345,53 @@ export const TodayScreen: React.FC = () => {
           </div>
         )}
 
+        {/* Never Miss Twice Calm Recovery Note */}
+        {viewDateMode === 'today' && !isYesterdayComplete && dayNumber > 1 && doneCount === 0 && !isAllDone && (
+          <div className="mt-4 px-4 py-3 rounded-2xl bg-white border border-[#E2E8F0] shadow-2xs flex items-center justify-between gap-2">
+            <p className="text-xs text-ink font-medium leading-snug">
+              Missed yesterday — <span className="font-bold text-accent">never miss twice</span>. Start with one clean win today.
+            </p>
+          </div>
+        )}
+
+        {/* Sleep Gate Wind-Down / Lights-Out Banner */}
+        {viewDateMode === 'today' && (sleepGate.isLightsOut || sleepGate.isWindDown) && (
+          <div
+            role="status"
+            className={`mt-4 px-4 py-3.5 rounded-2xl border shadow-2xs ${
+              sleepGate.isLightsOut
+                ? 'bg-[#0F1B2D] border-[#1E293B] text-white'
+                : 'bg-indigo-50/80 border-indigo-200 text-ink'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-heading font-bold text-sm">
+                {sleepGate.isLightsOut
+                  ? `Lights out (${sleepGate.sleepLabel})`
+                  : `Wind down · ${sleepGate.minutesUntilSleep}m to ${sleepGate.sleepLabel}`}
+              </span>
+              <span
+                className={`text-[11px] font-semibold px-2 py-0.5 rounded-full ${
+                  sleepGate.isLightsOut
+                    ? 'bg-white/15 text-white'
+                    : 'bg-indigo-100 text-indigo-700'
+                }`}
+              >
+                Sleep gate
+              </span>
+            </div>
+            <p
+              className={`text-xs mt-1 leading-snug ${
+                sleepGate.isLightsOut ? 'text-slate-300' : 'text-ink-muted'
+              }`}
+            >
+              {sleepGate.isLightsOut
+                ? 'Close feeds and get to bed now so you hit tomorrow’s wake window.'
+                : 'Dim screens and finish your last wind-down step before bedtime.'}
+            </p>
+          </div>
+        )}
+
         {/* Grace Shield Countdown Warning (Evening window with tasks remaining) */}
         {graceShield.shouldShowWarning && viewDateMode === 'today' && (
           <div
@@ -1156,11 +1463,138 @@ export const TodayScreen: React.FC = () => {
 
         {/* Task Rows List */}
         <div className="mt-4 space-y-2.5">
-          {visibleTasks.map((task, idx) => {
-            const isChecked = activeCheckedSet.has(task.id);
+          {(() => {
+            const renderCheckRow = (task: TaskItem) => {
+              const isChecked = activeCheckedSet.has(task.id);
+              const isWakeTask = /\bwake\b|\bget up\b|\b5:?00|\b4:?30/i.test(task.label);
+              const hasMeta =
+                Boolean(task.is_first_win) ||
+                Boolean(task.min_floor) ||
+                Boolean(task.place) ||
+                (isWakeTask && viewDateMode === 'today' && !isChecked && wakeStatus !== 'early');
+
+              return (
+                <div
+                  key={task.id}
+                  onClick={() => handleToggleTask(task.id)}
+                  role="checkbox"
+                  aria-checked={isChecked}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === ' ' || e.key === 'Enter') {
+                      e.preventDefault();
+                      handleToggleTask(task.id);
+                    }
+                  }}
+                  className={`bg-white rounded-[20px] border border-[#E2E8F0] p-4 flex items-center justify-between min-h-[60px] transition-all shadow-[0_4px_18px_-6px_rgba(15,27,45,0.06)] cursor-pointer select-none active:scale-[0.99] hover:border-slate-300 focus-visible:ring-2 focus-visible:ring-accent ${
+                    isChecked ? 'bg-slate-50/80 border-[#E2E8F0]/70' : ''
+                  }`}
+                >
+                  {/* Circle Checkbox + Label + Metadata */}
+                  <div className="flex items-center flex-1 min-w-0">
+                    <div
+                      className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                        isChecked
+                          ? 'bg-accent border-2 border-accent'
+                          : 'border-2 border-[#CBD5E1] bg-white'
+                      }`}
+                    >
+                      {isChecked && (
+                        <svg
+                          className="w-3.5 h-3.5 text-white"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="3.2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <polyline points="20 6 9 17 4 12" />
+                        </svg>
+                      )}
+                    </div>
+
+                    <div className="ml-3.5 min-w-0 flex-1">
+                      <span
+                        className={`block text-base font-medium truncate transition-all ${
+                          isChecked
+                            ? 'text-ink-muted line-through'
+                            : 'text-ink'
+                        }`}
+                      >
+                        {task.label}
+                      </span>
+
+                      {hasMeta && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          {task.is_first_win && (
+                            <span className="text-[11px] font-semibold text-accent bg-accent-tint px-2 py-0.5 rounded-full">
+                              1st win
+                            </span>
+                          )}
+                          {task.min_floor && (
+                            <span className="text-[11px] font-medium text-ink-muted bg-frost px-2 py-0.5 rounded-full">
+                              Floor: {task.min_floor}
+                            </span>
+                          )}
+                          {task.place && (
+                            <span className="text-[11px] font-medium text-ink-muted bg-frost px-2 py-0.5 rounded-full">
+                              {task.place}
+                            </span>
+                          )}
+                          {isWakeTask && viewDateMode === 'today' && !isChecked && wakeStatus === 'late' && (
+                            <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full">
+                              Past {wakeTargetLabel}
+                            </span>
+                          )}
+                          {isWakeTask && viewDateMode === 'today' && !isChecked && wakeStatus === 'on_time' && (
+                            <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full">
+                              Wake window
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right: Reminder Chip / Link */}
+                  <button
+                    type="button"
+                    aria-label={`Configure reminder and options for ${task.label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      router.push(`/reminder/${task.id}`);
+                    }}
+                    className="ml-2 text-xs text-ink-muted hover:text-accent hover:bg-slate-100 py-2 px-2.5 rounded-lg transition-colors flex items-center gap-1.5 select-none shrink-0 min-h-touch focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <svg
+                      className="w-3.5 h-3.5 stroke-current"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      strokeWidth="2"
+                    >
+                      <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                    </svg>
+                    <span>
+                      {task.remind_minutes !== null && task.remind_minutes !== undefined
+                        ? (() => {
+                            const h = Math.floor(task.remind_minutes / 60);
+                            const m = task.remind_minutes % 60;
+                            const p = h >= 12 ? 'PM' : 'AM';
+                            const h12 = h % 12 === 0 ? 12 : h % 12;
+                            const mStr = m < 10 ? `0${m}` : m;
+                            return `${h12}:${mStr} ${p}`;
+                          })()
+                        : 'Remind me'}
+                    </span>
+                  </button>
+                </div>
+              );
+            };
 
             if (isReordering) {
-              return (
+              return visibleTasks.map((task, idx) => (
                 <div
                   key={task.id}
                   draggable
@@ -1235,132 +1669,115 @@ export const TodayScreen: React.FC = () => {
                     </button>
                   </div>
                 </div>
-              );
+              ));
             }
 
-            return (
-              <div
-                key={task.id}
-                onClick={() => handleToggleTask(task.id)}
-                role="checkbox"
-                aria-checked={isChecked}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === ' ' || e.key === 'Enter') {
-                    e.preventDefault();
-                    handleToggleTask(task.id);
-                  }
-                }}
-                className={`bg-white rounded-[20px] border border-[#E2E8F0] p-4 flex items-center justify-between min-h-[60px] transition-all shadow-[0_4px_18px_-6px_rgba(15,27,45,0.06)] cursor-pointer select-none active:scale-[0.99] hover:border-slate-300 focus-visible:ring-2 focus-visible:ring-accent ${
-                  isChecked ? 'bg-slate-50/80 border-[#E2E8F0]/70' : ''
-                }`}
-              >
-                {/* Circle Checkbox */}
-                <div className="flex items-center flex-1 min-w-0">
-                  <div
-                    className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors ${
-                      isChecked
-                        ? 'bg-accent border-2 border-accent'
-                        : 'border-2 border-[#CBD5E1] bg-white'
-                    }`}
-                  >
-                    {isChecked && (
-                      <svg
-                        className="w-3.5 h-3.5 text-white"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="3.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <polyline points="20 6 9 17 4 12" />
-                      </svg>
-                    )}
-                  </div>
+            if (!hasMultiplePhases || phaseView === 'all') {
+              return sortedFilteredTasks.map(renderCheckRow);
+            }
 
-                  {/* Task Label */}
-                  <span
-                    className={`ml-3.5 text-base font-medium truncate transition-all ${
-                      isChecked
-                        ? 'text-ink-muted line-through'
-                        : 'text-ink'
-                    }`}
-                  >
-                    {task.label}
-                  </span>
+            const currentPhaseIdx = PHASE_ORDER.indexOf(currentPhase);
+
+            return PHASE_ORDER.map((phase) => {
+              const phaseTasks = sortedFilteredTasks.filter(
+                (t) => (t.phase || 'day') === phase
+              );
+              if (phaseTasks.length === 0) return null;
+
+              const phaseIdx = PHASE_ORDER.indexOf(phase);
+              const doneInPhase = phaseTasks.filter((t) => activeCheckedSet.has(t.id)).length;
+              const isFuturePhase = phaseIdx > currentPhaseIdx;
+              const isCompletedPastPhase = phaseIdx < currentPhaseIdx && doneInPhase === phaseTasks.length;
+              const canCollapse = isFuturePhase || isCompletedPastPhase;
+              const isExpanded = !canCollapse || expandedPhases[phase];
+
+              return (
+                <div key={phase} className="space-y-2.5">
+                  {canCollapse ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedPhases((prev) => ({ ...prev, [phase]: !prev[phase] }))
+                      }
+                      aria-expanded={isExpanded}
+                      className="w-full px-4 py-2.5 rounded-2xl bg-white/75 border border-[#E2E8F0] flex items-center justify-between text-xs font-semibold text-ink-muted hover:text-ink hover:bg-white transition-colors min-h-touch"
+                    >
+                      <span>
+                        {isFuturePhase ? `Later · ${PHASE_LABELS[phase]}` : PHASE_LABELS[phase]} ·{' '}
+                        {isCompletedPastPhase
+                          ? `${doneInPhase}/${phaseTasks.length} done`
+                          : `${phaseTasks.length} ${phaseTasks.length === 1 ? 'task' : 'tasks'}`}
+                      </span>
+                      <span className="text-accent">{isExpanded ? 'Hide' : 'Show'}</span>
+                    </button>
+                  ) : (
+                    <div className="px-1 pt-1 flex items-center justify-between text-xs font-semibold text-ink-muted uppercase tracking-wider">
+                      <span>{PHASE_LABELS[phase]}</span>
+                      <span>
+                        {doneInPhase}/{phaseTasks.length}
+                      </span>
+                    </div>
+                  )}
+
+                  {isExpanded && phaseTasks.map(renderCheckRow)}
                 </div>
-
-                {/* Right: Reminder Chip / Link */}
-                <button
-                  type="button"
-                  aria-label={`Configure reminder for ${task.label}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    router.push(`/reminder/${task.id}`);
-                  }}
-                  className="ml-2 text-xs text-ink-muted hover:text-accent hover:bg-slate-100 py-2 px-2.5 rounded-lg transition-colors flex items-center gap-1.5 select-none shrink-0 min-h-touch focus-visible:ring-2 focus-visible:ring-accent"
-                >
-                  <svg
-                    className="w-3.5 h-3.5 stroke-current"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    strokeWidth="2"
-                  >
-                    <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-                    <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-                  </svg>
-                  <span>
-                    {task.remind_minutes !== null && task.remind_minutes !== undefined
-                      ? (() => {
-                          const h = Math.floor(task.remind_minutes / 60);
-                          const m = task.remind_minutes % 60;
-                          const p = h >= 12 ? 'PM' : 'AM';
-                          const h12 = h % 12 === 0 ? 12 : h % 12;
-                          const mStr = m < 10 ? `0${m}` : m;
-                          return `${h12}:${mStr} ${p}`;
-                        })()
-                      : 'Remind me'}
-                  </span>
-                </button>
-              </div>
-            );
-          })}
+              );
+            });
+          })()}
 
           {/* Add Task Mid-Challenge (viewDateMode === 'today', non-completed, max 10) */}
           {!isReordering && !lifecycle?.isCompleted && viewDateMode === 'today' && tasks.length < 10 && (
             isAddingTask ? (
               <form
                 onSubmit={handleAddMidChallengeTask}
-                className="bg-white rounded-[20px] border border-[#E2E8F0] p-3 shadow-[0_4px_18px_-6px_rgba(15,27,45,0.06)] flex items-center gap-2"
+                className="bg-white rounded-[20px] border border-[#E2E8F0] p-3 shadow-[0_4px_18px_-6px_rgba(15,27,45,0.06)] space-y-2.5"
               >
-                <input
-                  type="text"
-                  autoFocus
-                  value={newTaskLabel}
-                  onChange={(e) => setNewTaskLabel(e.target.value)}
-                  maxLength={80}
-                  placeholder="New daily task"
-                  aria-label="New daily task"
-                  className="flex-1 min-w-0 h-[44px] px-3.5 rounded-xl bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={addingTaskSaving || !newTaskLabel.trim()}
-                  className="h-[44px] px-4 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 min-h-touch shrink-0"
-                >
-                  {addingTaskSaving ? 'Adding...' : 'Add'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsAddingTask(false);
-                    setNewTaskLabel('');
-                  }}
-                  className="h-[44px] px-2.5 text-xs font-semibold text-ink-muted hover:text-ink min-h-touch shrink-0"
-                >
-                  Cancel
-                </button>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={newTaskLabel}
+                    onChange={(e) => setNewTaskLabel(e.target.value)}
+                    maxLength={80}
+                    placeholder="New daily task"
+                    aria-label="New daily task"
+                    className="flex-1 min-w-0 h-[44px] px-3.5 rounded-xl bg-frost border border-[#CBD5E1] text-sm text-ink placeholder:text-[#94A3B8] focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={addingTaskSaving || !newTaskLabel.trim()}
+                    className="h-[44px] px-4 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold disabled:opacity-50 min-h-touch shrink-0"
+                  >
+                    {addingTaskSaving ? 'Adding...' : 'Add'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAddingTask(false);
+                      setNewTaskLabel('');
+                    }}
+                    className="h-[44px] px-2.5 text-xs font-semibold text-ink-muted hover:text-ink min-h-touch shrink-0"
+                  >
+                    Cancel
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {PHASE_ORDER.map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => setNewTaskPhase(p)}
+                      className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors min-h-[30px] ${
+                        newTaskPhase === p
+                          ? 'bg-ink text-white'
+                          : 'bg-frost text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      {PHASE_LABELS[p]}
+                    </button>
+                  ))}
+                </div>
               </form>
             ) : (
               <button
@@ -1384,6 +1801,26 @@ export const TodayScreen: React.FC = () => {
           )}
         </div>
       </main>
+
+      {/* Urge SOS Modal */}
+      {userId && (
+        <UrgeSosModal
+          open={sosModalOpen}
+          onClose={() => setSosModalOpen(false)}
+          supabase={supabase}
+          userId={userId}
+          todayDate={todayAppDate}
+          sosRedirect={sosRedirect}
+          resistedTodayCount={resistedTodayCount}
+          onResisted={() => {
+            setResistedTodayCount((c) => c + 1);
+            setSyncedNotice('Urge passed (+1). Protect the rest of today.');
+          }}
+          onSlipped={() => {
+            setSyncedNotice('Slip logged cleanly. Protect your remaining tasks.');
+          }}
+        />
+      )}
 
       {/* Bottom Navigation */}
       <BottomNav />

@@ -42,6 +42,19 @@ const ROLLOVER_HOURS = [
   { value: 6, label: '6:00 AM' },
 ];
 
+const SLEEP_HOURS = [
+  { value: 21, label: '9:00 PM' },
+  { value: 22, label: '10:00 PM (Target)' },
+  { value: 23, label: '11:00 PM' },
+];
+
+const WAKE_TARGETS = [
+  { value: 300, label: 'By 5:00 AM (4:00–5:00 AM)' },
+  { value: 315, label: 'By 5:15 AM (4:00–5:15 AM)' },
+  { value: 330, label: 'By 5:30 AM (4:00–5:30 AM)' },
+  { value: 360, label: 'By 6:00 AM' },
+];
+
 interface ChallengeHistoryItem {
   id: string;
   name: string;
@@ -67,6 +80,11 @@ function SettingsContent() {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [timezone, setTimezone] = useState('UTC');
   const [rolloverHour, setRolloverHour] = useState<number>(4);
+  const [sleepHour, setSleepHour] = useState<number>(22);
+  const [wakeWindowEnd, setWakeWindowEnd] = useState<number>(315);
+  const [sosRedirect, setSosRedirect] = useState<string>(
+    'Put phone outside · 20 pushups · Drink water'
+  );
 
   const [challenges, setChallenges] = useState<ChallengeHistoryItem[]>([]);
   const activeChallenge = challenges[0] ?? null;
@@ -116,7 +134,7 @@ function SettingsContent() {
 
       const profileQuery = supabase
         .from('profiles')
-        .select('display_name, username, avatar_url, timezone, day_rollover_hour')
+        .select('display_name, username, avatar_url, timezone, day_rollover_hour, sleep_hour, wake_window_end, sos_redirect')
         .eq('id', user.id)
         .maybeSingle();
 
@@ -136,9 +154,17 @@ function SettingsContent() {
         avatar_url?: string | null;
         timezone?: string | null;
         day_rollover_hour?: number | null;
+        sleep_hour?: number | null;
+        wake_window_end?: number | null;
+        sos_redirect?: string | null;
       } | null = initialProfileRes.data;
 
-      if (initialProfileRes.error && initialProfileRes.error.message.includes('avatar_url')) {
+      if (
+        initialProfileRes.error &&
+        (initialProfileRes.error.message.includes('avatar_url') ||
+          initialProfileRes.error.message.includes('sleep_hour') ||
+          initialProfileRes.error.message.includes('sos_redirect'))
+      ) {
         const fallbackRes = await supabase
           .from('profiles')
           .select('display_name, username, timezone, day_rollover_hour')
@@ -157,6 +183,11 @@ function SettingsContent() {
         setAvatarUrl(profileData.avatar_url || null);
         setTimezone(profileData.timezone || detectedTz);
         setRolloverHour(profileData.day_rollover_hour ?? 4);
+        setSleepHour(profileData.sleep_hour ?? 22);
+        setWakeWindowEnd(profileData.wake_window_end ?? 315);
+        if (profileData.sos_redirect) {
+          setSosRedirect(profileData.sos_redirect);
+        }
       } else {
         setDisplayName(user.email?.split('@')[0] || '');
         setAvatarUrl(null);
@@ -264,15 +295,36 @@ function SettingsContent() {
         return;
       }
 
-      const { error } = await supabase
+      let { error } = await supabase
         .from('profiles')
         .update({
           display_name: trimmedName,
           timezone,
           day_rollover_hour: rolloverHour,
+          sleep_hour: sleepHour,
+          wake_window_end: wakeWindowEnd,
+          sos_redirect: sosRedirect.trim() || 'Put phone outside · 20 pushups · Drink water',
           updated_at: new Date().toISOString(),
         })
         .eq('id', userId);
+
+      if (
+        error &&
+        (error.message.includes('sleep_hour') ||
+          error.message.includes('sos_redirect') ||
+          error.message.includes('wake_window_end'))
+      ) {
+        const fallbackRes = await supabase
+          .from('profiles')
+          .update({
+            display_name: trimmedName,
+            timezone,
+            day_rollover_hour: rolloverHour,
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', userId);
+        error = fallbackRes.error;
+      }
 
       if (error) throw error;
 
@@ -644,6 +696,67 @@ function SettingsContent() {
                 </option>
               ))}
             </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label
+                htmlFor="sleep-hour-select"
+                className="block text-xs font-semibold text-ink-muted mb-1.5"
+              >
+                Lights-out target
+              </label>
+              <select
+                id="sleep-hour-select"
+                value={sleepHour}
+                onChange={(e) => setSleepHour(Number(e.target.value))}
+                className="w-full h-[46px] px-3 rounded-[12px] bg-frost border border-[#CBD5E1] text-xs sm:text-sm text-ink focus:border-accent outline-none"
+              >
+                {SLEEP_HOURS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label
+                htmlFor="wake-target-select"
+                className="block text-xs font-semibold text-ink-muted mb-1.5"
+              >
+                Wake-up window
+              </label>
+              <select
+                id="wake-target-select"
+                value={wakeWindowEnd}
+                onChange={(e) => setWakeWindowEnd(Number(e.target.value))}
+                className="w-full h-[46px] px-3 rounded-[12px] bg-frost border border-[#CBD5E1] text-xs sm:text-sm text-ink focus:border-accent outline-none"
+              >
+                {WAKE_TARGETS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label
+              htmlFor="sos-redirect-input"
+              className="block text-xs font-semibold text-ink-muted mb-1.5"
+            >
+              Urge SOS physical action
+            </label>
+            <input
+              id="sos-redirect-input"
+              type="text"
+              value={sosRedirect}
+              onChange={(e) => setSosRedirect(e.target.value)}
+              maxLength={100}
+              placeholder="Put phone outside · 20 pushups · Drink water"
+              className="w-full h-[46px] px-3.5 rounded-[12px] bg-frost border border-[#CBD5E1] text-sm text-ink focus:border-accent focus:ring-1 focus:ring-accent outline-none"
+            />
           </div>
 
           <button

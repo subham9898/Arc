@@ -409,3 +409,92 @@ export function getGraceShieldStatus(params: {
     lockInMessage,
   };
 }
+
+export type TaskPhase = 'morning' | 'day' | 'night';
+
+function getLocalHourAndMinute(now: Date, timeZone?: string): { hour: number; minute: number } {
+  const tz = timeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const formatter = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    hour: 'numeric',
+    minute: 'numeric',
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(now);
+  const rawHour = parseInt(parts.find((p) => p.type === 'hour')?.value || '0', 10);
+  const minute = parseInt(parts.find((p) => p.type === 'minute')?.value || '0', 10);
+  return { hour: rawHour % 24, minute };
+}
+
+/**
+ * Determines the current daily block: Morning (rollover–11 AM), Day (11 AM–7 PM), or Night (7 PM–rollover).
+ */
+export function getCurrentTimePhase(
+  now: Date = new Date(),
+  rolloverHour: number = 4,
+  timeZone?: string
+): TaskPhase {
+  const { hour } = getLocalHourAndMinute(now, timeZone);
+  if (hour >= rolloverHour && hour < 11) return 'morning';
+  if (hour >= 11 && hour < 19) return 'day';
+  return 'night';
+}
+
+export interface SleepGateStatus {
+  isWindDown: boolean;
+  isLightsOut: boolean;
+  minutesUntilSleep: number;
+  countdownLabel: string;
+  sleepLabel: string;
+}
+
+/**
+ * Calculates Wind-Down (45 min before target sleepHour) and Lights-Out gate status.
+ */
+export function getSleepGateStatus(params: {
+  now?: Date;
+  sleepHour?: number;
+  rolloverHour?: number;
+  timeZone?: string;
+}): SleepGateStatus {
+  const { now = new Date(), sleepHour = 22, rolloverHour = 4, timeZone } = params;
+  const { hour, minute } = getLocalHourAndMinute(now, timeZone);
+  const currentTotalMins = hour * 60 + minute;
+  const sleepTotalMins = sleepHour * 60;
+
+  const isLightsOut = hour >= sleepHour || hour < rolloverHour;
+  const diffToSleep = sleepTotalMins - currentTotalMins;
+  const isWindDown = !isLightsOut && diffToSleep > 0 && diffToSleep <= 45;
+  const minutesUntilSleep = isWindDown ? diffToSleep : 0;
+
+  const period = sleepHour >= 12 ? 'PM' : 'AM';
+  const h12 = sleepHour % 12 === 0 ? 12 : sleepHour % 12;
+
+  return {
+    isWindDown,
+    isLightsOut,
+    minutesUntilSleep,
+    countdownLabel: formatCountdownMinutes(minutesUntilSleep),
+    sleepLabel: `${h12}:00 ${period}`,
+  };
+}
+
+export type WakeWindowStatus = 'early' | 'on_time' | 'late';
+
+/**
+ * Checks if current local time falls within the user's target wake window (e.g. 4:00 AM–5:15 AM).
+ */
+export function getWakeWindowStatus(params: {
+  now?: Date;
+  wakeStartMins?: number;
+  wakeEndMins?: number;
+  timeZone?: string;
+}): WakeWindowStatus {
+  const { now = new Date(), wakeStartMins = 240, wakeEndMins = 315, timeZone } = params;
+  const { hour, minute } = getLocalHourAndMinute(now, timeZone);
+  const totalMins = hour * 60 + minute;
+  if (totalMins < wakeStartMins) return 'early';
+  if (totalMins <= wakeEndMins) return 'on_time';
+  return 'late';
+}
+
