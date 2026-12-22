@@ -7,7 +7,6 @@ import { createClient } from '@/utils/supabase/client';
 import { BottomNav } from '@/components/BottomNav';
 import { Logo } from '@/components/Logo';
 import { Avatar } from '@/components/Avatar';
-import { SquadStrip } from '@/components/SquadStrip';
 import { TodaySkeleton } from '@/components/Skeletons';
 import { ErrorMessage } from '@/components/ErrorMessage';
 import { EmptyState } from '@/components/EmptyState';
@@ -41,7 +40,6 @@ import {
   addTaskToTodayCache,
   clearAllAppCaches,
 } from '@/lib/appCache';
-import { fetchActiveSquadForUser } from '@/lib/squadService';
 import {
   initializeNativeAlarms,
   scheduleGraceShieldAlert,
@@ -93,7 +91,6 @@ export const TodayScreen: React.FC = () => {
   const [userId, setUserId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [squadId, setSquadId] = useState<string | null>(null);
   const [challenge, setChallenge] = useState<ChallengeData | null>(null);
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [checksByDate, setChecksByDate] = useState<Record<string, Set<string>>>({});
@@ -186,7 +183,6 @@ export const TodayScreen: React.FC = () => {
       setWakeWindowStart(swrCached.wakeWindowStart ?? 240);
       setWakeWindowEnd(swrCached.wakeWindowEnd ?? 315);
       setSosRedirect(swrCached.sosRedirect || '10 pushups & cold water');
-      setSquadId(swrCached.squadId);
       setChallenge(swrCached.challenge);
       setTasks(swrCached.tasks);
       setChecksByDate(setsMap);
@@ -221,20 +217,7 @@ export const TodayScreen: React.FC = () => {
           return;
         }
 
-        // Start squad lookup in background so it never blocks rendering Today's tasks
-        let resolvedSquadId: string | null = userSwr?.squadId ?? null;
-        fetchActiveSquadForUser(supabase, user)
-          .then((activeSquad) => {
-            resolvedSquadId = activeSquad?.id ?? null;
-            setSquadId(resolvedSquadId);
-            const latestToday = getTodayCache(user.id);
-            if (latestToday && latestToday.squadId !== resolvedSquadId) {
-              setTodayCache({ ...latestToday, squadId: resolvedSquadId });
-            }
-          })
-          .catch((err) => {
-            console.warn('Squad lookup note:', err);
-          });
+        const resolvedSquadId: string | null = userSwr?.squadId ?? null;
 
         // Fetch profile and latest challenge in parallel (graceful fallback if migrations not run yet)
         const profileQuery = supabase
@@ -514,12 +497,6 @@ export const TodayScreen: React.FC = () => {
     return getYesterdayDate(todayAppDate);
   }, [todayAppDate]);
 
-  const backfillAllowed = useMemo(() => {
-    return isBackfillAllowed(new Date(), userTimezone);
-  }, [userTimezone]);
-
-  const activeDateStr = viewDateMode === 'today' ? todayAppDate : yesterdayAppDate;
-
   // Day number & challenge lifecycle
   const dayNumber = useMemo(() => {
     if (!challenge) return 1;
@@ -530,6 +507,14 @@ export const TodayScreen: React.FC = () => {
     if (!challenge) return null;
     return getChallengeLifecycleStatus(challenge.start_date, todayAppDate, challenge.length_days);
   }, [challenge, todayAppDate]);
+
+  const backfillAllowed = useMemo(() => {
+    if (!challenge || dayNumber <= 1 || lifecycle?.isNotStartedYet) return false;
+    return isBackfillAllowed(new Date(), userTimezone);
+  }, [challenge, dayNumber, lifecycle, userTimezone]);
+
+  const activeDateStr =
+    viewDateMode === 'yesterday' && backfillAllowed ? yesterdayAppDate : todayAppDate;
 
   const tasksAddedDates = useMemo(() => {
     if (!challenge || tasks.length === 0) return undefined;
@@ -1107,7 +1092,7 @@ export const TodayScreen: React.FC = () => {
   return (
     <div className="flex-1 flex flex-col justify-between min-h-screen bg-frost max-w-mobile mx-auto w-full pb-[88px]">
       {/* Top Header */}
-      <header className="px-4 sm:px-5 pt-6 pb-2 flex items-center justify-between gap-2">
+      <header className="px-4 sm:px-5 pt-4 pb-1 flex items-center justify-between gap-2">
         <Logo size="sm" showText={true} />
         <div className="flex items-center gap-2">
           <Link
@@ -1138,7 +1123,7 @@ export const TodayScreen: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 px-4 sm:px-5 pt-3">
+      <main className="flex-1 px-4 sm:px-5 pt-2">
         {/* Offline / Synced Notice Banners */}
         {isOffline && (
           <div
@@ -1160,16 +1145,23 @@ export const TodayScreen: React.FC = () => {
           </div>
         )}
 
-        {/* Date Display */}
-        <p className="text-[15px] font-normal text-ink-muted tracking-tight">
-          {formattedHeaderDate}
-        </p>
+        {/* Date + Compact Start Notice */}
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[14px] font-normal text-ink-muted tracking-tight">
+            {formattedHeaderDate}
+          </p>
+          {lifecycle?.isNotStartedYet && (
+            <span className="text-[11px] font-semibold text-accent">
+              Starts in {lifecycle.daysUntilStart}d ({challenge.start_date})
+            </span>
+          )}
+        </div>
 
         {/* Day X of N & Streak Pill */}
-        <div className="mt-1 flex items-baseline justify-between">
-          <h1 className="font-heading font-bold text-[30px] sm:text-[34px] leading-tight text-ink">
+        <div className="mt-0.5 flex items-baseline justify-between">
+          <h1 className="font-heading font-bold text-[28px] sm:text-[32px] leading-tight text-ink">
             Day {dayNumber}{' '}
-            <span className="text-[20px] sm:text-[22px] font-normal text-ink-muted">
+            <span className="text-[19px] sm:text-[21px] font-normal text-ink-muted">
               of {challenge.length_days}
             </span>
           </h1>
@@ -1180,7 +1172,7 @@ export const TodayScreen: React.FC = () => {
         </div>
 
         {/* Progress Bar */}
-        <div className="mt-3 w-full bg-[#E3E9F2] h-2 rounded-full overflow-hidden">
+        <div className="mt-2.5 w-full bg-[#E3E9F2] h-2 rounded-full overflow-hidden">
           <div
             className="bg-gradient-to-r from-[#2358D8] to-[#4B7FF7] h-full rounded-full transition-all duration-300 ease-out"
             style={{ width: `${progressPercent}%` }}
@@ -1343,9 +1335,6 @@ export const TodayScreen: React.FC = () => {
           </div>
         )}
 
-        {/* Squad Strip */}
-        <SquadStrip squadId={squadId} />
-
         {/* Arc Complete Finale Card */}
         {lifecycle?.isCompleted && (
           <div className="mt-4 p-5 rounded-2xl bg-white border-2 border-accent shadow-sm space-y-3">
@@ -1375,19 +1364,6 @@ export const TodayScreen: React.FC = () => {
                 {shareToast ? 'Copied!' : 'Share'}
               </button>
             </div>
-          </div>
-        )}
-
-        {/* Future Challenge Start Notice */}
-        {lifecycle?.isNotStartedYet && (
-          <div
-            role="status"
-            className="mt-4 p-4 rounded-2xl bg-accent-tint/70 border border-accent/20 text-xs text-ink"
-          >
-            <span className="font-semibold text-accent">
-              Starts in {lifecycle.daysUntilStart} day{lifecycle.daysUntilStart === 1 ? '' : 's'}
-            </span>{' '}
-            ({challenge.start_date}). Task list locks once Day 1 begins.
           </div>
         )}
 
